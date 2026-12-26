@@ -15,7 +15,7 @@ import {
 } from '../src/utils/companyExtractor.ts';
 import { sanitizeProductAttributes } from '../src/utils/productSanitizer.ts';
 import { extractBarcodeFromImages } from './barcodeExtractor.ts';
-import { TtlCache } from './ttlCache.ts';
+import { KeyedTtlCache } from './ttlCache.ts';
 
 const DATABLUE_BASE_URL = 'https://api.datablue.dev/v1/data/blinkit';
 const DATABLUE_SEARCH_TIMEOUT_MS = 20000;
@@ -30,7 +30,7 @@ const PRODUCT_CACHE_TTL_MS = 10 * 60 * 1000;
 const PRODUCT_CACHE_MAX_ENTRIES = 500;
 
 // In-memory short-TTL cache (10 min, max 500 entries) keyed by product_id/url + location
-const productPayloadCache = new TtlCache<unknown>(PRODUCT_CACHE_TTL_MS, PRODUCT_CACHE_MAX_ENTRIES);
+const productPayloadCache = new KeyedTtlCache<unknown>(PRODUCT_CACHE_TTL_MS, PRODUCT_CACHE_MAX_ENTRIES);
 
 export class BlinkitServiceError extends Error {
   status: number;

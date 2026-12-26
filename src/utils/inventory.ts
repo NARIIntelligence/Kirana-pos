@@ -1,17 +1,17 @@
 import {
-  BarcodeStatus,
-  CustomProduct,
+  type BarcodeStatus,
+  type CustomProduct,
   FIELD_LIMITS,
-  GlobalProduct,
-  GlobalProductSource,
-  InlineVariant,
-  MergedProduct,
-  RetailerOverride,
-} from '../types/models';
-import { clampText, parseSafeNumber, round2 } from './format';
-import { sanitizeHttpsUrl, sanitizeImageList } from './blinkitNormalizer';
-import { extractCompanyName, getManufacturerAttributeSearchText } from './companyExtractor';
-import { sanitizeProductAttributes } from './productSanitizer';
+  type GlobalProduct,
+  type GlobalProductSource,
+  type InlineVariant,
+  type MergedProduct,
+  type RetailerOverride,
+} from '../types/models.ts';
+import { clampText, parseSafeNumber, round2 } from './format.ts';
+import { sanitizeHttpsUrl, sanitizeImageList } from './blinkitNormalizer.ts';
+import { extractCompanyName, getManufacturerAttributeSearchText } from './companyExtractor.ts';
+import { sanitizeProductAttributes } from './productSanitizer.ts';
 
 /**
  * Sanitizes a raw barcode scanner or Excel input into a valid Firestore document ID.

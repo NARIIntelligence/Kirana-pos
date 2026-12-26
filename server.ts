@@ -3,40 +3,72 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import express from 'express';
-import type { Request, Response } from 'express';
-import { requireActiveManufacturer, requireSignedIn, requireSuperAdmin } from './server/authGuard.ts';
-import type { ManufacturerRequest } from './server/authGuard.ts';
-import {
-  BlinkitServiceError,
-  enrichBlinkitItems,
-  runOnDemandBarcodeOcr,
-  searchBlinkitProducts,
-} from './server/blinkitService.ts';
-import {
-  bulkSaveManufacturerCatalog,
-  listManufacturerCatalog,
-  ManufacturerServiceError,
-  queryManufacturerIntelligence,
-  queryOwnSkuDrilldown,
-  saveManufacturerCatalogItem,
-} from './server/manufacturerService.ts';
-import { runManufacturerAiAnalyst } from './server/manufacturerAiService.ts';
-import {
-  fetchAllStatesServer,
-  fetchDistrictPincodesServer,
-  fetchPincodeDetailsServer,
-  fetchStateDistrictsServer,
-} from './server/pincodeService.ts';
+import type { NextFunction, Request, Response } from 'express';
+import type { AdminRequest, ManufacturerRequest } from './server/authGuard.ts';
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 8080;
 const HOST = '0.0.0.0';
 
-async function startServer() {
+type AuthGuardModule = typeof import('./server/authGuard.ts');
+type BlinkitServiceModule = typeof import('./server/blinkitService.ts');
+type ManufacturerServiceModule = typeof import('./server/manufacturerService.ts');
+type ManufacturerAiServiceModule = typeof import('./server/manufacturerAiService.ts');
+type ManufacturerMemoryServiceModule = typeof import('./server/manufacturerMemoryService.ts');
+type PincodeServiceModule = typeof import('./server/pincodeService.ts');
+type MediaProxyServiceModule = typeof import('./server/mediaProxyService.ts');
+
+let authGuardPromise: Promise<AuthGuardModule> | null = null;
+const getAuthGuard = () => (authGuardPromise ??= import('./server/authGuard.ts'));
+
+let blinkitPromise: Promise<BlinkitServiceModule> | null = null;
+const getBlinkitService = () => (blinkitPromise ??= import('./server/blinkitService.ts'));
+
+let mfgServicePromise: Promise<ManufacturerServiceModule> | null = null;
+const getMfgService = () => (mfgServicePromise ??= import('./server/manufacturerService.ts'));
+
+let mfgAiPromise: Promise<ManufacturerAiServiceModule> | null = null;
+const getMfgAiService = () => (mfgAiPromise ??= import('./server/manufacturerAiService.ts'));
+
+let mfgMemoryPromise: Promise<ManufacturerMemoryServiceModule> | null = null;
+const getMfgMemoryService = () =>
+  (mfgMemoryPromise ??= import('./server/manufacturerMemoryService.ts'));
+
+let pincodePromise: Promise<PincodeServiceModule> | null = null;
+const getPincodeService = () => (pincodePromise ??= import('./server/pincodeService.ts'));
+
+let mediaProxyPromise: Promise<MediaProxyServiceModule> | null = null;
+const getMediaProxyService = () => (mediaProxyPromise ??= import('./server/mediaProxyService.ts'));
+
+const requireSuperAdminLazy = (req: Request, res: Response, next: NextFunction) => {
+  void getAuthGuard()
+    .then((m) => m.requireSuperAdmin(req as AdminRequest, res, next))
+    .catch(next);
+};
+
+const requireActiveManufacturerLazy = (req: Request, res: Response, next: NextFunction) => {
+  void getAuthGuard()
+    .then((m) => m.requireActiveManufacturer(req as ManufacturerRequest, res, next))
+    .catch(next);
+};
+
+const requireSignedInLazy = (req: Request, res: Response, next: NextFunction) => {
+  void getAuthGuard()
+    .then((m) => m.requireSignedIn(req, res, next))
+    .catch(next);
+};
+
+function startServer() {
   const app = express();
   const httpServer = http.createServer(app);
   app.use(express.json({ limit: '2mb' }));
 
-  app.post('/api/admin/blinkit/search', requireSuperAdmin, async (req: Request, res: Response) => {
+  // Lightweight Cloud Run readiness / liveness endpoints (zero heavy imports)
+  app.get(['/health', '/healthz'], (_req: Request, res: Response) => {
+    res.status(200).json({ ok: true, status: 'ok', port: PORT });
+  });
+
+  app.post('/api/admin/blinkit/search', requireSuperAdminLazy, async (req: Request, res: Response) => {
+    const { BlinkitServiceError, searchBlinkitProducts } = await getBlinkitService();
     try {
       const data = await searchBlinkitProducts(req.body ?? {});
       res.json(data);
@@ -50,7 +82,8 @@ async function startServer() {
     }
   });
 
-  app.post('/api/admin/blinkit/enrich', requireSuperAdmin, async (req: Request, res: Response) => {
+  app.post('/api/admin/blinkit/enrich', requireSuperAdminLazy, async (req: Request, res: Response) => {
+    const { BlinkitServiceError, enrichBlinkitItems } = await getBlinkitService();
     try {
       const data = await enrichBlinkitItems(req.body ?? {});
       res.json(data);
@@ -64,24 +97,30 @@ async function startServer() {
     }
   });
 
-  app.post('/api/admin/blinkit/ocr-barcode', requireSuperAdmin, async (req: Request, res: Response) => {
-    try {
-      const data = await runOnDemandBarcodeOcr(req.body ?? {});
-      res.json(data);
-    } catch (error) {
-      if (error instanceof BlinkitServiceError) {
-        res.status(error.status).json({ error: error.message });
-        return;
+  app.post(
+    '/api/admin/blinkit/ocr-barcode',
+    requireSuperAdminLazy,
+    async (req: Request, res: Response) => {
+      const { BlinkitServiceError, runOnDemandBarcodeOcr } = await getBlinkitService();
+      try {
+        const data = await runOnDemandBarcodeOcr(req.body ?? {});
+        res.json(data);
+      } catch (error) {
+        if (error instanceof BlinkitServiceError) {
+          res.status(error.status).json({ error: error.message });
+          return;
+        }
+        const message = error instanceof Error ? error.message : 'Barcode OCR extraction failed.';
+        res.status(500).json({ error: message });
       }
-      const message = error instanceof Error ? error.message : 'Barcode OCR extraction failed.';
-      res.status(500).json({ error: message });
-    }
-  });
+    },
+  );
 
   app.get(
     '/api/manufacturer/catalog',
-    requireActiveManufacturer,
+    requireActiveManufacturerLazy,
     async (req: ManufacturerRequest, res: Response) => {
+      const { ManufacturerServiceError, listManufacturerCatalog } = await getMfgService();
       try {
         if (!req.manufacturerUser) {
           res.status(401).json({ error: 'Unauthorized manufacturer session.' });
@@ -103,8 +142,9 @@ async function startServer() {
 
   app.post(
     '/api/manufacturer/catalog/save',
-    requireActiveManufacturer,
+    requireActiveManufacturerLazy,
     async (req: ManufacturerRequest, res: Response) => {
+      const { ManufacturerServiceError, saveManufacturerCatalogItem } = await getMfgService();
       try {
         if (!req.manufacturerUser) {
           res.status(401).json({ error: 'Unauthorized manufacturer session.' });
@@ -125,8 +165,9 @@ async function startServer() {
 
   app.post(
     '/api/manufacturer/catalog/bulk',
-    requireActiveManufacturer,
+    requireActiveManufacturerLazy,
     async (req: ManufacturerRequest, res: Response) => {
+      const { ManufacturerServiceError, bulkSaveManufacturerCatalog } = await getMfgService();
       try {
         if (!req.manufacturerUser) {
           res.status(401).json({ error: 'Unauthorized manufacturer session.' });
@@ -147,8 +188,9 @@ async function startServer() {
 
   app.post(
     '/api/manufacturer/intelligence/query',
-    requireActiveManufacturer,
+    requireActiveManufacturerLazy,
     async (req: ManufacturerRequest, res: Response) => {
+      const { ManufacturerServiceError, queryManufacturerIntelligence } = await getMfgService();
       try {
         if (!req.manufacturerUser) {
           res.status(401).json({ error: 'Unauthorized manufacturer session.' });
@@ -169,8 +211,9 @@ async function startServer() {
 
   app.post(
     '/api/manufacturer/intelligence/drilldown',
-    requireActiveManufacturer,
+    requireActiveManufacturerLazy,
     async (req: ManufacturerRequest, res: Response) => {
+      const { ManufacturerServiceError, queryOwnSkuDrilldown } = await getMfgService();
       try {
         if (!req.manufacturerUser) {
           res.status(401).json({ error: 'Unauthorized manufacturer session.' });
@@ -191,8 +234,12 @@ async function startServer() {
 
   app.post(
     '/api/manufacturer/ai-analyst',
-    requireActiveManufacturer,
+    requireActiveManufacturerLazy,
     async (req: ManufacturerRequest, res: Response) => {
+      const [{ ManufacturerServiceError }, { runManufacturerAiAnalyst }] = await Promise.all([
+        getMfgService(),
+        getMfgAiService(),
+      ]);
       try {
         if (!req.manufacturerUser) {
           res.status(401).json({ error: 'Unauthorized manufacturer session.' });
@@ -211,9 +258,232 @@ async function startServer() {
     },
   );
 
+  app.post(
+    '/api/manufacturer/intelligence/stock',
+    requireActiveManufacturerLazy,
+    async (req: ManufacturerRequest, res: Response) => {
+      const { ManufacturerServiceError, queryManufacturerStockIntelligence } = await getMfgService();
+      try {
+        if (!req.manufacturerUser) {
+          res.status(401).json({ error: 'Unauthorized manufacturer session.' });
+          return;
+        }
+        const data = await queryManufacturerStockIntelligence(req.manufacturerUser, req.body ?? {});
+        res.json(data);
+      } catch (error) {
+        if (error instanceof ManufacturerServiceError) {
+          res.status(error.status).json({ error: error.message });
+          return;
+        }
+        const message = error instanceof Error ? error.message : 'Stock intelligence query failed.';
+        res.status(500).json({ error: message });
+      }
+    },
+  );
+
+  app.post(
+    '/api/manufacturer/intelligence/peer-insights',
+    requireActiveManufacturerLazy,
+    async (req: ManufacturerRequest, res: Response) => {
+      const { ManufacturerServiceError, queryPeerCompanyInsights } = await getMfgService();
+      try {
+        if (!req.manufacturerUser) {
+          res.status(401).json({ error: 'Unauthorized manufacturer session.' });
+          return;
+        }
+        const data = await queryPeerCompanyInsights(req.manufacturerUser, req.body ?? {});
+        res.json(data);
+      } catch (error) {
+        if (error instanceof ManufacturerServiceError) {
+          res.status(error.status).json({ error: error.message });
+          return;
+        }
+        const message = error instanceof Error ? error.message : 'Peer insights query failed.';
+        res.status(500).json({ error: message });
+      }
+    },
+  );
+
+  app.post(
+    '/api/manufacturer/intelligence/pricing',
+    requireActiveManufacturerLazy,
+    async (req: ManufacturerRequest, res: Response) => {
+      const { ManufacturerServiceError, queryManufacturerPricingIntelligence } = await getMfgService();
+      try {
+        if (!req.manufacturerUser) {
+          res.status(401).json({ error: 'Unauthorized manufacturer session.' });
+          return;
+        }
+        const data = await queryManufacturerPricingIntelligence(req.manufacturerUser, req.body ?? {});
+        res.json(data);
+      } catch (error) {
+        if (error instanceof ManufacturerServiceError) {
+          res.status(error.status).json({ error: error.message });
+          return;
+        }
+        const message = error instanceof Error ? error.message : 'Pricing compliance query failed.';
+        res.status(500).json({ error: message });
+      }
+    },
+  );
+
+  app.post(
+    '/api/manufacturer/intelligence/export-bundle',
+    requireActiveManufacturerLazy,
+    async (req: ManufacturerRequest, res: Response) => {
+      const { ManufacturerServiceError, queryManufacturerExportBundle } = await getMfgService();
+      try {
+        if (!req.manufacturerUser) {
+          res.status(401).json({ error: 'Unauthorized manufacturer session.' });
+          return;
+        }
+        const data = await queryManufacturerExportBundle(req.manufacturerUser, req.body ?? {});
+        res.json(data);
+      } catch (error) {
+        if (error instanceof ManufacturerServiceError) {
+          res.status(error.status).json({ error: error.message });
+          return;
+        }
+        const message = error instanceof Error ? error.message : 'Excel export bundle generation failed.';
+        res.status(500).json({ error: message });
+      }
+    },
+  );
+
+  app.get(
+    '/api/manufacturer/ai-memory',
+    requireActiveManufacturerLazy,
+    async (req: ManufacturerRequest, res: Response) => {
+      const [{ ManufacturerServiceError }, { listManufacturerMemory }] = await Promise.all([
+        getMfgService(),
+        getMfgMemoryService(),
+      ]);
+      try {
+        if (!req.manufacturerUser) {
+          res.status(401).json({ error: 'Unauthorized manufacturer session.' });
+          return;
+        }
+        const entries = await listManufacturerMemory(req.manufacturerUser.uid);
+        res.json({ entries, count: entries.length });
+      } catch (error) {
+        if (error instanceof ManufacturerServiceError) {
+          res.status(error.status).json({ error: error.message });
+          return;
+        }
+        const message = error instanceof Error ? error.message : 'Failed to load AI memory.';
+        res.status(500).json({ error: message });
+      }
+    },
+  );
+
+  app.post(
+    '/api/manufacturer/ai-memory/refresh',
+    requireActiveManufacturerLazy,
+    async (req: ManufacturerRequest, res: Response) => {
+      const [{ ManufacturerServiceError }, { refreshManufacturerMemory }] = await Promise.all([
+        getMfgService(),
+        getMfgMemoryService(),
+      ]);
+      try {
+        if (!req.manufacturerUser) {
+          res.status(401).json({ error: 'Unauthorized manufacturer session.' });
+          return;
+        }
+        const result = await refreshManufacturerMemory(req.manufacturerUser, true);
+        res.json(result);
+      } catch (error) {
+        if (error instanceof ManufacturerServiceError) {
+          res.status(error.status).json({ error: error.message });
+          return;
+        }
+        const message = error instanceof Error ? error.message : 'Failed to refresh AI memory.';
+        res.status(500).json({ error: message });
+      }
+    },
+  );
+
+  app.post(
+    '/api/manufacturer/ai-memory/notes',
+    requireActiveManufacturerLazy,
+    async (req: ManufacturerRequest, res: Response) => {
+      const [{ ManufacturerServiceError }, { saveUserMemoryNote }] = await Promise.all([
+        getMfgService(),
+        getMfgMemoryService(),
+      ]);
+      try {
+        if (!req.manufacturerUser) {
+          res.status(401).json({ error: 'Unauthorized manufacturer session.' });
+          return;
+        }
+        const entry = await saveUserMemoryNote(req.manufacturerUser.uid, req.body ?? {});
+        res.status(201).json({ entry });
+      } catch (error) {
+        if (error instanceof ManufacturerServiceError) {
+          res.status(error.status).json({ error: error.message });
+          return;
+        }
+        const message = error instanceof Error ? error.message : 'Failed to save memory note.';
+        res.status(500).json({ error: message });
+      }
+    },
+  );
+
+  app.delete(
+    '/api/manufacturer/ai-memory/notes/:entryId',
+    requireActiveManufacturerLazy,
+    async (req: ManufacturerRequest, res: Response) => {
+      const [{ ManufacturerServiceError }, { deleteManufacturerMemoryEntry }] = await Promise.all([
+        getMfgService(),
+        getMfgMemoryService(),
+      ]);
+      try {
+        if (!req.manufacturerUser) {
+          res.status(401).json({ error: 'Unauthorized manufacturer session.' });
+          return;
+        }
+        await deleteManufacturerMemoryEntry(req.manufacturerUser.uid, String(req.params.entryId ?? ''));
+        res.json({ deleted: true });
+      } catch (error) {
+        if (error instanceof ManufacturerServiceError) {
+          res.status(error.status).json({ error: error.message });
+          return;
+        }
+        const message = error instanceof Error ? error.message : 'Failed to delete memory note.';
+        res.status(500).json({ error: message });
+      }
+    },
+  );
+
+  app.post(
+    '/api/manufacturer/ai-memory/feedback',
+    requireActiveManufacturerLazy,
+    async (req: ManufacturerRequest, res: Response) => {
+      const [{ ManufacturerServiceError }, { recordManufacturerMemoryFeedback }] = await Promise.all([
+        getMfgService(),
+        getMfgMemoryService(),
+      ]);
+      try {
+        if (!req.manufacturerUser) {
+          res.status(401).json({ error: 'Unauthorized manufacturer session.' });
+          return;
+        }
+        const result = await recordManufacturerMemoryFeedback(req.manufacturerUser.uid, req.body ?? {});
+        res.json(result);
+      } catch (error) {
+        if (error instanceof ManufacturerServiceError) {
+          res.status(error.status).json({ error: error.message });
+          return;
+        }
+        const message = error instanceof Error ? error.message : 'Failed to record feedback.';
+        res.status(500).json({ error: message });
+      }
+    },
+  );
+
   // Shared 24h-cached India Pincode API proxy routes (read-only, any signed-in user)
-  app.get('/api/geo/states', requireSignedIn, async (_req: Request, res: Response) => {
+  app.get('/api/geo/states', requireSignedInLazy, async (_req: Request, res: Response) => {
     try {
+      const { fetchAllStatesServer } = await getPincodeService();
       const states = await fetchAllStatesServer();
       res.setHeader('Cache-Control', 'private, max-age=3600');
       res.json({ states });
@@ -222,8 +492,9 @@ async function startServer() {
     }
   });
 
-  app.get('/api/geo/states/:stateSlug', requireSignedIn, async (req: Request, res: Response) => {
+  app.get('/api/geo/states/:stateSlug', requireSignedInLazy, async (req: Request, res: Response) => {
     try {
+      const { fetchStateDistrictsServer } = await getPincodeService();
       const districts = await fetchStateDistrictsServer(String(req.params.stateSlug ?? ''));
       res.setHeader('Cache-Control', 'private, max-age=3600');
       res.json({ districts });
@@ -234,9 +505,10 @@ async function startServer() {
 
   app.get(
     '/api/geo/districts/:stateSlug/:districtSlug',
-    requireSignedIn,
+    requireSignedInLazy,
     async (req: Request, res: Response) => {
       try {
+        const { fetchDistrictPincodesServer } = await getPincodeService();
         const pincodes = await fetchDistrictPincodesServer(
           String(req.params.stateSlug ?? ''),
           String(req.params.districtSlug ?? ''),
@@ -249,8 +521,9 @@ async function startServer() {
     },
   );
 
-  app.get('/api/geo/pincodes/:pincode', requireSignedIn, async (req: Request, res: Response) => {
+  app.get('/api/geo/pincodes/:pincode', requireSignedInLazy, async (req: Request, res: Response) => {
     try {
+      const { fetchPincodeDetailsServer } = await getPincodeService();
       const detail = await fetchPincodeDetailsServer(String(req.params.pincode ?? ''));
       if (!detail) {
         res.status(404).json({ error: 'Pincode not found.' });
@@ -263,42 +536,98 @@ async function startServer() {
     }
   });
 
+  // First-party cached image proxy for Global Catalog SKUs (masks third-party CDN URLs)
+  const handleProductImageProxy = async (req: Request, res: Response) => {
+    try {
+      const { getProxiedProductImage } = await getMediaProxyService();
+      const barcode = String(req.params.barcode ?? '');
+      const index = typeof req.params.index === 'string' ? req.params.index : '0';
+      const payload = await getProxiedProductImage(barcode, index);
+      if (!payload) {
+        res.status(404).json({ error: 'Product image not available.' });
+        return;
+      }
+      res.setHeader('Content-Type', payload.contentType);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.status(200).send(payload.buffer);
+    } catch {
+      res.status(404).json({ error: 'Product image not available.' });
+    }
+  };
+  app.get('/api/media/product-image/:barcode', handleProductImageProxy);
+  app.get('/api/media/product-image/:barcode/:index', handleProductImageProxy);
+
   const isProd = process.env.NODE_ENV === 'production';
 
-  if (!isProd) {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: {
-        middlewareMode: true,
-        ws: { server: httpServer },
-        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
-      },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  } else {
+  if (isProd) {
     const distDir = path.resolve(process.cwd(), 'dist');
+    const indexPath = path.join(distDir, 'index.html');
     app.use(express.static(distDir));
     app.get('*', (req: Request, res: Response) => {
       if (req.path.startsWith('/api/')) {
         res.status(404).json({ error: 'API route not found.' });
         return;
       }
-      const indexPath = path.join(distDir, 'index.html');
       if (fs.existsSync(indexPath)) {
-        res.sendFile(indexPath);
+        res.status(200).sendFile(indexPath);
       } else {
-        res.status(500).send('Build output missing. Run npm run build first.');
+        res.status(200).send('QuickBill POS server is running.');
       }
+    });
+  } else {
+    // Attach Vite dev middleware lazily so httpServer binds to HOST:PORT immediately
+    let viteMiddleware: ((req: Request, res: Response, next: NextFunction) => void) | null = null;
+    const viteReady = (async () => {
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
+        server: {
+          middlewareMode: true,
+          ws: { server: httpServer },
+          hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
+        },
+        appType: 'spa',
+      });
+      viteMiddleware = vite.middlewares as unknown as (
+        req: Request,
+        res: Response,
+        next: NextFunction,
+      ) => void;
+    })();
+
+    app.use((req: Request, res: Response, next: NextFunction) => {
+      if (req.path === '/health' || req.path === '/healthz' || req.path.startsWith('/api/')) {
+        next();
+        return;
+      }
+      if (viteMiddleware) {
+        viteMiddleware(req, res, next);
+        return;
+      }
+      void viteReady
+        .then(() => {
+          if (viteMiddleware) {
+            viteMiddleware(req, res, next);
+          } else {
+            next();
+          }
+        })
+        .catch(next);
     });
   }
 
+  // Global error handler for async lazy-import errors
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    const message = err instanceof Error ? err.message : 'Internal server error.';
+    if (!res.headersSent) {
+      res.status(500).json({ error: message });
+    }
+  });
+
+  // Bind immediately to 0.0.0.0:${PORT} without waiting for Vite or heavy modules
   httpServer.listen(PORT, HOST, () => {
     console.log(`QuickBill server listening on http://${HOST}:${PORT}`);
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start QuickBill server:', err);
-  process.exit(1);
-});
+startServer();

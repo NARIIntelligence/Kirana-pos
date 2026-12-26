@@ -214,3 +214,70 @@ test('canonicalCompanyKey groups suffix variants together for k-anonymity counts
     canonicalCompanyKey('Hindustan Unilever Limited', 'Dove'),
   );
 });
+
+test('matchesApprovedKeywords and companiesMatchExactly ignore diacritics across company, brand, and title', () => {
+  assert.equal(companiesMatchExactly('Nestlé India Limited', 'Nestle India Limited'), true);
+  assert.equal(companiesMatchExactly('Nestlé India Ltd.', 'Nestle India Limited'), true);
+
+  const nestleProfile = {
+    role: 'manufacturer',
+    manufacturerStatus: 'active',
+    assignedCompanyName: 'Nestle India Limited',
+    approvedKeywords: ['Nestle', 'Maggi'],
+  };
+
+  assert.deepEqual(
+    matchesApprovedKeywords(
+      {
+        name: 'Maggi Nutrilicious Masala Oats Noodles (Nestlé India Limited)',
+        brand: 'Maggi',
+        companyName: 'Nestlé India Limited',
+      },
+      nestleProfile,
+    ),
+    { matched: true, matchedKeyword: 'Nestle India Limited' },
+  );
+
+  const keywordOnlyProfile = {
+    role: 'manufacturer',
+    manufacturerStatus: 'active',
+    approvedKeywords: ['Nestle', "L'Oreal"],
+  };
+
+  assert.deepEqual(
+    matchesApprovedKeywords(
+      {
+        name: 'Everyday Dairy Whitener 400g',
+        brand: 'Everyday',
+        companyName: 'Nestlé India Limited',
+      },
+      keywordOnlyProfile,
+    ),
+    { matched: true, matchedKeyword: 'Nestle' },
+  );
+
+  assert.deepEqual(
+    matchesApprovedKeywords(
+      {
+        name: 'Maggi Nutrilicious (Nestlé India Limited)',
+        brand: 'Specials',
+        companyName: '',
+      },
+      keywordOnlyProfile,
+    ),
+    { matched: true, matchedKeyword: 'Nestle' },
+  );
+
+  assert.deepEqual(
+    matchesApprovedKeywords(
+      {
+        name: "L'Oréal Paris Glycolic Bright Serum 30ml",
+        brand: "L'Oréal Paris",
+        companyName: "L'Oréal India Pvt. Ltd.",
+      },
+      keywordOnlyProfile,
+    ),
+    { matched: true, matchedKeyword: "L'Oreal" },
+  );
+});
+

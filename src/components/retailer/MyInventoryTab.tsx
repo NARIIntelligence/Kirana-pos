@@ -1,12 +1,13 @@
 import React, { useMemo, useState } from 'react';
-import { Check, Eye, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
+import { Camera, Check, Eye, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
+import { CameraBarcodeScanner } from '../CameraBarcodeScanner';
 import { parseReadableFirestoreError } from '../../lib/firestoreErrors';
 import {
   deleteCustomProduct,
   saveRetailerOverride,
   upsertCustomProduct,
 } from '../../lib/firestoreOps';
-import { MergedProduct } from '../../types/models';
+import { MergedProduct, UserProfile } from '../../types/models';
 import { extractCompanyName } from '../../utils/companyExtractor';
 import { formatINR, parseSafeNumber, round2 } from '../../utils/format';
 import { normalizeCustomProduct, searchMergedProducts } from '../../utils/inventory';
@@ -49,6 +50,7 @@ function toDetailViewData(product: MergedProduct): ProductDetailViewData {
 
 interface MyInventoryTabProps {
   uid: string;
+  retailerMeta?: Pick<UserProfile, 'shopName' | 'shopCategory' | 'state' | 'city' | 'pincode'>;
   mergedMap: Map<string, MergedProduct>;
   loading: boolean;
   onNotify: (kind: 'success' | 'error', text: string) => void;
@@ -68,7 +70,7 @@ const EMPTY_CUSTOM = {
   unit: 'pcs',
 };
 
-export function MyInventoryTab({ uid, mergedMap, loading, onNotify }: MyInventoryTabProps) {
+export function MyInventoryTab({ uid, retailerMeta, mergedMap, loading, onNotify }: MyInventoryTabProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [sourceFilter, setSourceFilter] = useState<'all' | 'global' | 'custom'>('all');
   const [companyFilter, setCompanyFilter] = useState('all');
@@ -77,6 +79,7 @@ export function MyInventoryTab({ uid, mergedMap, loading, onNotify }: MyInventor
   const [draftStock, setDraftStock] = useState('');
   const [draftCost, setDraftCost] = useState('');
   const [savingKey, setSavingKey] = useState<string | null>(null);
+  const [cameraTarget, setCameraTarget] = useState<'search' | 'barcode' | null>(null);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingCustom, setEditingCustom] = useState(false);
@@ -152,12 +155,17 @@ export function MyInventoryTab({ uid, mergedMap, loading, onNotify }: MyInventor
     setSavingKey(product.barcode);
     try {
       if (product.source === 'global') {
-        await saveRetailerOverride(uid, {
-          barcode: product.barcode,
-          sellingPrice,
-          wholesaleCost,
-          stockQty,
-        });
+        await saveRetailerOverride(
+          uid,
+          {
+            barcode: product.barcode,
+            sellingPrice,
+            wholesaleCost,
+            stockQty,
+          },
+          product,
+          retailerMeta,
+        );
       } else {
         await upsertCustomProduct(uid, {
           barcode: product.barcode,
@@ -255,8 +263,17 @@ export function MyInventoryTab({ uid, mergedMap, loading, onNotify }: MyInventor
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search barcode, name, brand, company..."
-              className="w-full h-10 pl-9 pr-3 text-sm bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/15 outline-none"
+              className="w-full h-10 pl-9 pr-10 text-sm bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/15 outline-none"
             />
+            <button
+              type="button"
+              onClick={() => setCameraTarget('search')}
+              aria-label="Scan barcode to search inventory"
+              title="Scan barcode with camera"
+              className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 rounded-md transition-colors"
+            >
+              <Camera className="w-4 h-4" />
+            </button>
           </div>
 
           {availableCompanies.length > 0 && (
@@ -584,16 +601,29 @@ export function MyInventoryTab({ uid, mergedMap, loading, onNotify }: MyInventor
                 <label htmlFor="cp-barcode" className="block text-xs font-medium text-slate-700 mb-1">
                   Barcode *
                 </label>
-                <input
-                  id="cp-barcode"
-                  type="text"
-                  required
-                  disabled={editingCustom}
-                  value={customForm.barcode}
-                  onChange={(e) => setCustomForm((f) => ({ ...f, barcode: e.target.value }))}
-                  placeholder="e.g. STORE-001"
-                  className="w-full h-9 px-3 text-sm font-mono bg-white disabled:bg-slate-100 border border-slate-300 rounded-lg outline-none focus:border-emerald-700"
-                />
+                <div className="flex items-center gap-1.5">
+                  <input
+                    id="cp-barcode"
+                    type="text"
+                    required
+                    disabled={editingCustom}
+                    value={customForm.barcode}
+                    onChange={(e) => setCustomForm((f) => ({ ...f, barcode: e.target.value }))}
+                    placeholder="e.g. STORE-001"
+                    className="w-full h-9 px-3 text-sm font-mono bg-white disabled:bg-slate-100 border border-slate-300 rounded-lg outline-none focus:border-emerald-700"
+                  />
+                  {!editingCustom && (
+                    <button
+                      type="button"
+                      onClick={() => setCameraTarget('barcode')}
+                      aria-label="Scan barcode for custom product"
+                      title="Scan barcode with camera"
+                      className="h-9 w-9 shrink-0 inline-flex items-center justify-center rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 transition-colors"
+                    >
+                      <Camera className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
               </div>
               <div>
                 <label htmlFor="cp-name" className="block text-xs font-medium text-slate-700 mb-1">
@@ -756,6 +786,25 @@ export function MyInventoryTab({ uid, mergedMap, loading, onNotify }: MyInventor
         relatedProducts={relatedForDetail}
         onSelectProduct={(p) => setDetailProduct(p)}
         onClose={() => setDetailProduct(null)}
+      />
+
+      <CameraBarcodeScanner
+        open={cameraTarget !== null}
+        mode="single"
+        title={cameraTarget === 'search' ? 'Scan to Search Inventory' : 'Scan Product Barcode'}
+        onScan={(code) => {
+          if (cameraTarget === 'search') {
+            setSearchQuery(code);
+          } else if (cameraTarget === 'barcode') {
+            setCustomForm((f) => ({ ...f, barcode: code }));
+          }
+          return {
+            status: 'ok',
+            title: `Scanned: ${code}`,
+            barcode: code,
+          };
+        }}
+        onClose={() => setCameraTarget(null)}
       />
     </div>
   );

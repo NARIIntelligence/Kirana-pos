@@ -9,56 +9,56 @@ import { clampUtf8 } from './landingDefaults';
 
 export const DEFAULT_MANUFACTURER_CMS_CONFIG: ManufacturerCmsConfig = {
   hero: {
-    badge: 'B2B Retail Intelligence · Privacy-First POS Network',
-    headline: 'Live Retail Sell-Out & Market Share Intelligence for Your Brands.',
+    badge: 'RETAIL COUNTER INTELLIGENCE & GLOBAL CATALOG NETWORK',
+    headline: 'Turn Every Local Retail Bill Into Live Pincode-Level Brand Intelligence.',
     subheadline:
-      'Track SKU-level movement, MRP realization, and pincode-level white-space across independent Indian retailers—powered by real POS scans and protected by a zero-competitor-exposure privacy firewall.',
-    primaryCta: 'Request Brand Access',
-    secondaryCta: 'Manufacturer Sign In',
+      'We equip Indian kirana, cosmetics, and FMCG shops with fast barcode POS billing—giving your brand direct global catalog control and real-time sell-out visibility by State, District, Pincode, and Retailer.',
+    primaryCta: 'Onboard Your Brand',
+    secondaryCta: 'See How Data Flows',
     trustNote: 'Super Admin-verified brand & keyword scoping · Zero competitor SKU leaks · Real-time catalog sync',
   },
   capabilities: {
     visible: true,
-    badge: 'Enterprise Capabilities',
-    title: 'Built for FMCG, Cosmetics & Consumer Brand Teams',
+    badge: 'How Manufacturers Benefit',
+    title: 'Why Brands & Manufacturers Partner With QuickBill',
     subtitle:
       'One executive workspace uniting global barcode catalog sync, hyperlocal retail telemetry, and grounded AI market analysis.',
     items: [
       {
         id: 'mcap-1',
-        title: 'Hyperlocal Sell-Out Tracking',
+        title: 'Live Secondary & Tertiary Sell-Out Visibility',
         description:
-          'Analyze real POS bill volume, revenue, velocity per store, and period-over-period growth by State, City, single Pincode, or custom Pincode Cluster.',
+          'Stop relying on delayed 60-day distributor reports. See actual consumer checkout scans across general trade counters as bills are printed.',
       },
       {
         id: 'mcap-2',
-        title: 'MRP Realization & Discount Alerts',
+        title: 'Direct Global Catalog & MRP Accuracy',
         description:
-          'Spot retailers selling heavily below MRP or above pack price across your approved brand SKUs before channel erosion impacts distribution.',
+          'Publish official barcodes, pack variations, shelf life, and MRP updates once—reflected instantaneously across every onboarded retailer’s POS scanner.',
       },
       {
         id: 'mcap-3',
-        title: 'White-Space Distribution Discovery',
+        title: 'Hyper-Local Pincode & District Coverage',
         description:
-          'Identify active stores selling your product category that do not yet carry your brand—tiered by volume without exposing any competitor names.',
+          'Powered by official Indian State → District → Pincode mapping—identify exact localities generating velocity and uncover 0-sale pincodes for your field sales reps.',
       },
       {
         id: 'mcap-4',
-        title: 'Instant Global Catalog Sync',
+        title: 'NIQ-Style Category Share & % ACV Benchmarks',
         description:
-          'Update pack sizes, MRPs, descriptions, and imagery across your assigned SKUs once and push changes live to every connected retailer billing counter.',
+          'Measure Numeric Distribution, Weighted Distribution (% ACV), Pack-Size Mix, and Category Value/Volume Share without building a survey team.',
       },
       {
         id: 'mcap-5',
-        title: 'Keyword-Scoped Governance',
+        title: 'MRP Realization & Price Leakage Alerts',
         description:
-          'Super Admin approves exact company names, brands, and boundary-matched keywords with exclusion rules so your team always sees every matching listing automatically.',
+          'Instantly detect which shops or territories are discounting below MRP or overcharging on your SKUs before channel erosion impacts distribution.',
       },
       {
         id: 'mcap-6',
-        title: 'Tool-Grounded AI Market Analyst',
+        title: 'Smart AI Market Analyst',
         description:
-          'Ask plain-English questions about your top SKUs, underperforming pincodes, or dormant listings. Every number is queried directly from your privacy-scoped ledger.',
+          'Ask natural-language questions—such as which pincodes have white-space category stores or zero-sale SKUs—and get audited, table-backed answers straight from live POS data.',
       },
     ],
   },
@@ -86,6 +86,90 @@ export const DEFAULT_MANUFACTURER_CMS_CONFIG: ManufacturerCmsConfig = {
         title: 'Zero Competitor Exposure Guarantee',
         description:
           'Competitor brand names, SKU names, barcodes, and individual store revenues are stripped server-side before payloads reach charts, CSV exports, or the AI analyst.',
+      },
+    ],
+  },
+  retailerOnboarding: {
+    visible: true,
+    badge: 'Retailer Adoption Flywheel',
+    title: 'How We Onboard & Retain Retailers Across India',
+    subtitle:
+      'Great market data only works if local shops actually use the billing software every day. Our entire retail flywheel is built for mass Kirana, Cosmetics, and FMCG adoption.',
+    pillars: [
+      {
+        id: 'mron-1',
+        title: 'Zero-Friction Day-1 Billing',
+        description:
+          'Small shopkeepers abandon POS software when typing 3,000+ products takes weeks. With QuickBill’s pre-loaded Global Catalog, retailers plug in a USB scanner, scan any pack, and print bills on Day 1.',
+      },
+      {
+        id: 'mron-2',
+        title: 'Accessible Small-Shop Pricing',
+        description:
+          'Priced for mass Indian general trade via simple UPI plans—eliminating expensive desktop licensing barriers so neighborhood counters stay subscribed long term.',
+      },
+      {
+        id: 'mron-3',
+        title: 'Lightweight Installable Web App (PWA)',
+        description:
+          'Runs on any existing shop computer or Android mobile with thermal or A4 printers, wholesale purchase tracking, and live shop Profit & Loss—keeping retailers billing daily.',
+      },
+      {
+        id: 'mron-4',
+        title: 'Feet-on-Street Reseller Partner Network',
+        description:
+          'Dedicated regional reseller partners actively onboard, set up, and support local shops across Tier 1, 2, and 3 pincodes, accelerating store density and active daily billing.',
+      },
+    ],
+  },
+  salesDataFlow: {
+    visible: true,
+    badge: 'End-to-End Data Pipeline',
+    title: 'From Retail Counter Scan to Your Brand Dashboard — Step by Step',
+    subtitle:
+      'A transparent, automated, and strictly isolated data pipeline engineered for competing FMCG brands.',
+    steps: [
+      {
+        id: 'mdfs-1',
+        title: 'Retailer Scans & Prints Bill',
+        description:
+          'At checkout, an onboarded shop scans your product barcode. The POS logs SKU, quantity, selling price vs. MRP, and the shop’s verified Pincode, District, and State in real time.',
+      },
+      {
+        id: 'mdfs-2',
+        title: 'Super Admin Keyword Verification',
+        description:
+          'During brand onboarding, our Super Admin verifies company ownership and locks your Approved Brand Keywords (e.g., Dove, Lux for HUL; Aashirvaad, Sunfeast for ITC) so matching SKUs and POS sales route exclusively to your account.',
+      },
+      {
+        id: 'mdfs-3',
+        title: 'Two-Tier Privacy Firewall & Aggregation',
+        description:
+          'Your own brands show granular SKU, MRP realization, and retailer-wise performance. Cross-company benchmarks (Share %, Rank, % ACV, White-Space) unlock only through our server-side k-Anonymity Gate (>= 3 companies and >= 3 active stores).',
+      },
+      {
+        id: 'mdfs-4',
+        title: 'Live Intelligence, Exports & AI Insights',
+        description:
+          'Slice performance by State → District → Pincode Cluster, export uncovered pincodes for field teams, update your Global Catalog SKUs, and query the AI Market Analyst on demand.',
+      },
+    ],
+    privacyTitle: 'Privacy & Trust Guarantee',
+    privacyPoints: [
+      {
+        id: 'mprv-1',
+        title: 'Brand Isolation',
+        description: 'Only Super Admin-approved keywords and assigned company brands are accessible inside your workspace.',
+      },
+      {
+        id: 'mprv-2',
+        title: 'Zero Competitor Leakage',
+        description: 'Individual competitor brands, SKUs, barcodes, and store sales are strictly blocked server-side and in AI prompts.',
+      },
+      {
+        id: 'mprv-3',
+        title: 'Verified Indian Postal Mapping',
+        description: 'Every retailer pincode resolves cleanly to official India Post State, District, and Locality names.',
       },
     ],
   },
@@ -244,6 +328,14 @@ export function mergeManufacturerCmsConfig(
     src.privacyFirewall && typeof src.privacyFirewall === 'object'
       ? src.privacyFirewall
       : ({} as Partial<ManufacturerCmsConfig['privacyFirewall']>);
+  const ro =
+    src.retailerOnboarding && typeof src.retailerOnboarding === 'object'
+      ? src.retailerOnboarding
+      : ({} as Partial<ManufacturerCmsConfig['retailerOnboarding']>);
+  const sdf =
+    src.salesDataFlow && typeof src.salesDataFlow === 'object'
+      ? src.salesDataFlow
+      : ({} as Partial<ManufacturerCmsConfig['salesDataFlow']>);
   const sh =
     src.analyticsShowcase && typeof src.analyticsShowcase === 'object'
       ? src.analyticsShowcase
@@ -292,6 +384,37 @@ export function mergeManufacturerCmsConfig(
         d.privacyFirewall.pillars,
         MANUFACTURER_CMS_LIMITS.MAX_PILLARS,
         'mpil',
+      ),
+    },
+    retailerOnboarding: {
+      visible: typeof ro.visible === 'boolean' ? ro.visible : d.retailerOnboarding.visible,
+      badge: str(ro.badge, d.retailerOnboarding.badge, LANDING_LIMITS.SHORT_MAX),
+      title: str(ro.title, d.retailerOnboarding.title, LANDING_LIMITS.TITLE_MAX),
+      subtitle: str(ro.subtitle, d.retailerOnboarding.subtitle, LANDING_LIMITS.BODY_MAX),
+      pillars: mergeCards(
+        ro.pillars,
+        d.retailerOnboarding.pillars,
+        MANUFACTURER_CMS_LIMITS.MAX_ONBOARDING_PILLARS,
+        'mron',
+      ),
+    },
+    salesDataFlow: {
+      visible: typeof sdf.visible === 'boolean' ? sdf.visible : d.salesDataFlow.visible,
+      badge: str(sdf.badge, d.salesDataFlow.badge, LANDING_LIMITS.SHORT_MAX),
+      title: str(sdf.title, d.salesDataFlow.title, LANDING_LIMITS.TITLE_MAX),
+      subtitle: str(sdf.subtitle, d.salesDataFlow.subtitle, LANDING_LIMITS.BODY_MAX),
+      steps: mergeCards(
+        sdf.steps,
+        d.salesDataFlow.steps,
+        MANUFACTURER_CMS_LIMITS.MAX_DATA_FLOW_STEPS,
+        'mdfs',
+      ),
+      privacyTitle: str(sdf.privacyTitle, d.salesDataFlow.privacyTitle, LANDING_LIMITS.TITLE_MAX),
+      privacyPoints: mergeCards(
+        sdf.privacyPoints,
+        d.salesDataFlow.privacyPoints,
+        MANUFACTURER_CMS_LIMITS.MAX_PRIVACY_POINTS,
+        'mprv',
       ),
     },
     analyticsShowcase: {
@@ -345,6 +468,15 @@ export function stripManufacturerCmsForCompare(
     privacyFirewall: {
       ...config.privacyFirewall,
       pillars: config.privacyFirewall.pillars.map((x) => ({ ...x })),
+    },
+    retailerOnboarding: {
+      ...config.retailerOnboarding,
+      pillars: config.retailerOnboarding.pillars.map((x) => ({ ...x })),
+    },
+    salesDataFlow: {
+      ...config.salesDataFlow,
+      steps: config.salesDataFlow.steps.map((x) => ({ ...x })),
+      privacyPoints: config.salesDataFlow.privacyPoints.map((x) => ({ ...x })),
     },
     analyticsShowcase: {
       ...config.analyticsShowcase,

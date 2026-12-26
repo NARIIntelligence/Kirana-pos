@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Camera,
   Eye,
   Loader2,
   Package,
@@ -10,6 +11,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { CameraBarcodeScanner } from '../CameraBarcodeScanner';
 import { extractBarcodeOcr } from '../../lib/blinkitApi';
 import { parseReadableFirestoreError } from '../../lib/firestoreErrors';
 import { deleteGlobalProduct, upsertGlobalProduct } from '../../lib/firestoreOps';
@@ -88,6 +90,7 @@ export function GlobalInventoryTab({ products, loading, onNotify }: GlobalInvent
   const [editOcrBusy, setEditOcrBusy] = useState<string | null>(null);
   const [editOcrCandidates, setEditOcrCandidates] = useState<string[]>([]);
   const [editOcrMessage, setEditOcrMessage] = useState('');
+  const [cameraTarget, setCameraTarget] = useState<'search' | 'add' | 'edit' | null>(null);
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const [detailProduct, setDetailProduct] = useState<ProductDetailViewData | null>(null);
 
@@ -296,8 +299,17 @@ export function GlobalInventoryTab({ products, loading, onNotify }: GlobalInvent
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search barcode, name, brand, company, category..."
-              className="w-full h-10 pl-9 pr-3 text-sm bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/15 outline-none"
+              className="w-full h-10 pl-9 pr-10 text-sm bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/15 outline-none"
             />
+            <button
+              type="button"
+              onClick={() => setCameraTarget('search')}
+              aria-label="Scan barcode to search global catalog"
+              title="Scan barcode with camera"
+              className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 rounded-md transition-colors"
+            >
+              <Camera className="w-4 h-4" />
+            </button>
           </div>
 
           {availableCompanies.length > 0 && (
@@ -348,15 +360,26 @@ export function GlobalInventoryTab({ products, loading, onNotify }: GlobalInvent
               <label htmlFor="gp-barcode" className="block text-xs font-medium text-slate-700 mb-1">
                 Barcode *
               </label>
-              <input
-                id="gp-barcode"
-                type="text"
-                required
-                value={addForm.barcode}
-                onChange={(e) => setAddForm((f) => ({ ...f, barcode: e.target.value }))}
-                placeholder="8901234567890"
-                className="w-full h-9 px-2.5 text-sm font-mono bg-white border border-slate-300 rounded-lg outline-none focus:border-emerald-700"
-              />
+              <div className="flex items-center gap-1.5">
+                <input
+                  id="gp-barcode"
+                  type="text"
+                  required
+                  value={addForm.barcode}
+                  onChange={(e) => setAddForm((f) => ({ ...f, barcode: e.target.value }))}
+                  placeholder="8901234567890"
+                  className="w-full h-9 px-2.5 text-sm font-mono bg-white border border-slate-300 rounded-lg outline-none focus:border-emerald-700"
+                />
+                <button
+                  type="button"
+                  onClick={() => setCameraTarget('add')}
+                  aria-label="Scan barcode for new global product"
+                  title="Scan barcode with camera"
+                  className="h-9 w-9 shrink-0 inline-flex items-center justify-center rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 transition-colors"
+                >
+                  <Camera className="w-4 h-4" />
+                </button>
+              </div>
             </div>
             <div className="lg:col-span-2">
               <label htmlFor="gp-name" className="block text-xs font-medium text-slate-700 mb-1">
@@ -689,14 +712,25 @@ export function GlobalInventoryTab({ products, loading, onNotify }: GlobalInvent
                     >
                       Barcode (Document ID) *
                     </label>
-                    <input
-                      id="edit-gp-barcode"
-                      type="text"
-                      required
-                      value={editDraft.barcode}
-                      onChange={(e) => setEditDraft((d) => ({ ...d, barcode: e.target.value }))}
-                      className="w-full h-9 px-3 text-sm font-mono bg-white border border-slate-300 rounded-lg outline-none focus:border-emerald-700"
-                    />
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        id="edit-gp-barcode"
+                        type="text"
+                        required
+                        value={editDraft.barcode}
+                        onChange={(e) => setEditDraft((d) => ({ ...d, barcode: e.target.value }))}
+                        className="w-full h-9 px-3 text-sm font-mono bg-white border border-slate-300 rounded-lg outline-none focus:border-emerald-700"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setCameraTarget('edit')}
+                        aria-label="Scan barcode to update product"
+                        title="Scan barcode with camera"
+                        className="h-9 w-9 shrink-0 inline-flex items-center justify-center rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 transition-colors"
+                      >
+                        <Camera className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
                   {editGallery.length > 0 && (
                     <button
@@ -958,6 +992,31 @@ export function GlobalInventoryTab({ products, loading, onNotify }: GlobalInvent
         relatedProducts={relatedForDetail}
         onSelectProduct={(p) => setDetailProduct(p)}
         onClose={() => setDetailProduct(null)}
+      />
+
+      <CameraBarcodeScanner
+        open={cameraTarget !== null}
+        mode="single"
+        title={
+          cameraTarget === 'search'
+            ? 'Scan to Search Global Catalog'
+            : 'Scan Product Barcode'
+        }
+        onScan={(code) => {
+          if (cameraTarget === 'search') {
+            setSearchQuery(code);
+          } else if (cameraTarget === 'add') {
+            setAddForm((f) => ({ ...f, barcode: code }));
+          } else if (cameraTarget === 'edit') {
+            setEditDraft((d) => ({ ...d, barcode: code }));
+          }
+          return {
+            status: 'ok',
+            title: `Scanned: ${code}`,
+            barcode: code,
+          };
+        }}
+        onClose={() => setCameraTarget(null)}
       />
     </div>
   );

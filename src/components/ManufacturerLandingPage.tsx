@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -9,75 +9,159 @@ import {
   Database,
   Layers,
   Lock,
+  Mail,
   MapPin,
+  MessageSquare,
+  ScanBarcode,
   ShieldCheck,
+  Smartphone,
   Sparkles,
   Tag,
+  Users,
+  Wallet,
+  Zap,
 } from 'lucide-react';
 import { useLandingConfig } from '../hooks/useLandingConfig';
 import { useManufacturerCmsConfig } from '../hooks/useManufacturerCmsConfig';
-import { submitManufacturerInquiry } from '../lib/firestoreOps';
+import { useSubscriptionConfig } from '../hooks/useSubscriptionConfig';
 import { parseReadableFirestoreError } from '../lib/firestoreErrors';
-import { FIELD_LIMITS, ManufacturerCmsConfig } from '../types/models';
+import { submitManufacturerInquiry } from '../lib/firestoreOps';
+import { FIELD_LIMITS, ManufacturerCmsConfig, SubscriptionConfig } from '../types/models';
+import { formatINR } from '../utils/format';
+import { formatWhatsappDigits } from '../utils/landingDefaults';
+import { validateManufacturerInquiry } from '../utils/profile';
+import { computeYearlyPrice } from '../utils/subscription';
 
 interface ManufacturerLandingPageProps {
   onBackHome: () => void;
   onOpenAuth: (mode: 'signin' | 'signup') => void;
+  onOpenRetailerAuth?: (mode: 'signin' | 'signup') => void;
+  onOpenPartnerAuth?: (mode: 'signin' | 'signup') => void;
+  initialScrollTarget?: 'onboard' | null;
   previewConfig?: ManufacturerCmsConfig;
+  previewSubConfig?: SubscriptionConfig;
   isPreview?: boolean;
 }
 
-const CAPABILITY_ICONS = [MapPin, BarChart3, Layers, Database, Tag, Sparkles];
+const BENEFIT_ICONS = [BarChart3, Database, MapPin, Layers, Tag, Sparkles];
+const ONBOARDING_ICONS = [Zap, Wallet, Smartphone, Users];
+const FLOW_ICONS = [ScanBarcode, ShieldCheck, Lock, BarChart3];
+
+interface OnboardingFormState {
+  brandName: string;
+  keywords: string;
+  contactName: string;
+  email: string;
+  phone: string;
+  category: string;
+  targetTerritories: string;
+  notes: string;
+}
+
+const EMPTY_FORM: OnboardingFormState = {
+  brandName: '',
+  keywords: '',
+  contactName: '',
+  email: '',
+  phone: '',
+  category: '',
+  targetTerritories: '',
+  notes: '',
+};
+
+function composeInquiryNotes(form: OnboardingFormState): string {
+  const parts: string[] = [];
+  if (form.keywords.trim()) {
+    parts.push(`Brands / Keywords: ${form.keywords.trim()}`);
+  }
+  if (form.targetTerritories.trim()) {
+    parts.push(`Target States / Districts: ${form.targetTerritories.trim()}`);
+  }
+  if (form.notes.trim()) {
+    parts.push(form.notes.trim());
+  }
+  return parts.join('\n').slice(0, FIELD_LIMITS.INQUIRY_NOTES_MAX);
+}
 
 export function ManufacturerLandingPage({
   onBackHome,
   onOpenAuth,
+  onOpenRetailerAuth,
+  onOpenPartnerAuth,
+  initialScrollTarget = null,
   previewConfig,
+  previewSubConfig,
   isPreview = false,
 }: ManufacturerLandingPageProps) {
   const { config: siteConfig } = useLandingConfig();
   const { config: liveConfig } = useManufacturerCmsConfig();
+  const { config: liveSubConfig } = useSubscriptionConfig();
   const cfg = previewConfig ?? liveConfig;
+  const subConfig = previewSubConfig ?? liveSubConfig;
+  const yearlyPrice = computeYearlyPrice(subConfig.monthlyPrice, subConfig.yearlyDiscountPercent);
+  const whatsappDigits = formatWhatsappDigits(siteConfig.brand.supportWhatsapp);
 
   const [openFaqId, setOpenFaqId] = useState<string | null>(cfg.faqs.items[0]?.id ?? null);
-  const [formState, setFormState] = useState({
-    brandName: '',
-    contactName: '',
-    phone: '',
-    email: '',
-    category: '',
-    skuCount: '',
-    notes: '',
-  });
+  const [formState, setFormState] = useState<OnboardingFormState>(EMPTY_FORM);
   const [submitting, setSubmitting] = useState(false);
-  const [submitted, setSubmitted] = useState(false);
+  const [submittedBrand, setSubmittedBrand] = useState('');
   const [formError, setFormError] = useState('');
 
-  const scrollToInquiry = () => {
-    const el = document.getElementById('manufacturer-inquiry-section');
-    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const scrollToSection = (id: string) => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
   };
+
+  useEffect(() => {
+    if (isPreview) return;
+    let shouldScrollOnboard = initialScrollTarget === 'onboard';
+    try {
+      if (window.location.hash.toLowerCase().includes('onboard')) {
+        shouldScrollOnboard = true;
+      }
+    } catch {
+      // Ignore
+    }
+    if (!shouldScrollOnboard) return;
+    const timer = window.setTimeout(() => {
+      const el = document.getElementById('onboard');
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [initialScrollTarget, isPreview]);
 
   const handleInquirySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isPreview) {
-      setSubmitted(true);
+    setFormError('');
+
+    const payload = {
+      brandName: formState.brandName,
+      contactName: formState.contactName,
+      phone: formState.phone,
+      email: formState.email,
+      category: formState.category,
+      skuCount: '',
+      notes: composeInquiryNotes(formState),
+    };
+
+    const validated = validateManufacturerInquiry(payload);
+    if (!validated.ok) {
+      setFormError(validated.error);
       return;
     }
-    setFormError('');
+
+    if (isPreview) {
+      setSubmittedBrand(validated.data.brandName);
+      return;
+    }
+
     setSubmitting(true);
     try {
-      await submitManufacturerInquiry(formState);
-      setSubmitted(true);
-      setFormState({
-        brandName: '',
-        contactName: '',
-        phone: '',
-        email: '',
-        category: '',
-        skuCount: '',
-        notes: '',
-      });
+      await submitManufacturerInquiry(validated.data);
+      setSubmittedBrand(validated.data.brandName);
+      setFormState(EMPTY_FORM);
     } catch (err) {
       setFormError(parseReadableFirestoreError(err));
     } finally {
@@ -86,111 +170,123 @@ export function ManufacturerLandingPage({
   };
 
   return (
-    <div className="min-h-screen bg-[#0B1220] text-slate-100 flex flex-col">
+    <div className="min-h-screen bg-white text-slate-900 flex flex-col">
       {/* Sticky Dark Executive Header */}
-      <header className="sticky top-0 z-30 border-b border-white/10 bg-[#0B1220]/90 backdrop-blur-md">
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-2 sm:gap-4">
-          <div className="flex items-center gap-2 sm:gap-3 min-w-0 overflow-hidden">
+      <header className="sticky top-0 z-30 border-b border-white/10 bg-[#0B1220]/95 backdrop-blur-md">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={onBackHome}
-              aria-label="Back to Home"
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-300 hover:text-white transition-colors shrink-0 p-1 -ml-1"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-300 hover:text-white transition-colors whitespace-nowrap shrink-0"
             >
-              <ArrowLeft className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
-              <span className="hidden sm:inline">Back to Home</span>
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Back to Main Home</span>
             </button>
-            <span className="hidden sm:block h-5 w-px bg-white/15 shrink-0" />
-            <div className="flex items-center gap-2 min-w-0">
-              <div className="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-400/30 flex items-center justify-center shrink-0">
-                <Building2 className="w-4 h-4 text-emerald-400" />
-              </div>
-              <div className="hidden sm:block truncate">
-                <span className="text-sm font-semibold text-white tracking-tight">
-                  {siteConfig.brand.appName || 'QuickBill'}
-                </span>
-                <span className="hidden md:inline text-xs text-slate-400 ml-1.5">
-                  for Brands &amp; Manufacturers
-                </span>
-              </div>
+            <span className="hidden md:block h-5 w-px bg-white/15 shrink-0" />
+            <div className="hidden md:flex items-center gap-2 min-w-0">
+              <span className="w-7 h-7 rounded-lg bg-emerald-500/15 border border-emerald-400/30 inline-flex items-center justify-center shrink-0">
+                <Building2 className="w-3.5 h-3.5 text-emerald-400" />
+              </span>
+              <span className="text-sm font-semibold text-white tracking-tight truncate">
+                {siteConfig.brand.appName || 'QuickBill'}{' '}
+                <span className="text-slate-400 font-normal">Brand Intelligence</span>
+              </span>
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => onOpenAuth('signin')}
+              onClick={() => !isPreview && onOpenAuth('signin')}
               className="h-9 px-3 sm:px-3.5 text-xs font-semibold text-slate-200 hover:text-white border border-white/15 hover:border-white/30 rounded-lg transition-colors whitespace-nowrap"
             >
               <span className="sm:hidden">Sign In</span>
-              <span className="hidden sm:inline">{cfg.hero.secondaryCta}</span>
+              <span className="hidden sm:inline">Manufacturer Portal Login</span>
             </button>
             <button
               type="button"
-              onClick={scrollToInquiry}
+              onClick={() => scrollToSection('onboard')}
               className="h-9 px-3 sm:px-4 text-xs font-semibold text-slate-950 bg-emerald-400 hover:bg-emerald-300 rounded-lg transition-colors whitespace-nowrap"
             >
-              <span className="sm:hidden">Request Access</span>
-              <span className="hidden sm:inline">{cfg.hero.primaryCta}</span>
+              {cfg.hero.primaryCta || 'Onboard Your Brand'}
             </button>
           </div>
         </div>
       </header>
 
       <main className="flex-1">
-        {/* Hero Section */}
-        <section className="relative overflow-hidden border-b border-white/10">
-          <div className="absolute inset-0 bg-[radial-gradient(circle_at_top_right,rgba(16,185,129,0.16),transparent_48%),radial-gradient(circle_at_bottom_left,rgba(6,182,212,0.12),transparent_45%)] pointer-events-none" />
+        {/* Section 1 — Executive Deep Navy Hero */}
+        <section
+          id="hero"
+          className="relative overflow-hidden bg-[#0B1220] text-slate-100 border-b border-slate-800"
+        >
+          <div className="absolute inset-0 bg-[radial-gradient(circle_at_top_right,rgba(16,185,129,0.16),transparent_48%),radial-gradient(circle_at_bottom_left,rgba(56,189,248,0.10),transparent_45%)] pointer-events-none" />
           <div className="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14 sm:py-20 lg:py-24 grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
             <div className="lg:col-span-7 space-y-6">
               {cfg.hero.badge && (
-                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-400/25 text-xs font-medium text-emerald-300">
-                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                <div className="inline-flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.12em] text-emerald-400">
+                  <ShieldCheck className="w-4 h-4 shrink-0" />
                   <span>{cfg.hero.badge}</span>
                 </div>
               )}
 
-              <h1 className="text-3xl sm:text-5xl font-semibold tracking-tight text-white leading-[1.12]">
+              <h1 className="text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight text-white leading-[1.12] text-balance">
                 {cfg.hero.headline}
               </h1>
 
-              <p className="text-base sm:text-lg text-slate-300 leading-relaxed max-w-2xl">
-                {cfg.hero.subheadline}
-              </p>
+              {cfg.hero.subheadline && (
+                <p className="text-base sm:text-lg text-slate-300 leading-relaxed max-w-2xl">
+                  {cfg.hero.subheadline}
+                </p>
+              )}
 
               <div className="flex flex-wrap items-center gap-3 pt-1">
                 <button
                   type="button"
-                  onClick={scrollToInquiry}
-                  className="h-11 px-6 inline-flex items-center gap-2 text-sm font-semibold text-slate-950 bg-emerald-400 hover:bg-emerald-300 rounded-xl transition-colors"
+                  onClick={() => scrollToSection('onboard')}
+                  className="h-11 px-6 inline-flex items-center gap-2 text-sm font-semibold text-slate-950 bg-emerald-400 hover:bg-emerald-300 rounded-xl transition-colors whitespace-nowrap"
                 >
-                  {cfg.hero.primaryCta}
+                  {cfg.hero.primaryCta || 'Onboard Your Brand'}
                   <ArrowRight className="w-4 h-4" />
                 </button>
                 <button
                   type="button"
-                  onClick={() => onOpenAuth('signup')}
-                  className="h-11 px-6 inline-flex items-center gap-2 text-sm font-semibold text-white bg-white/5 hover:bg-white/10 border border-white/15 rounded-xl transition-colors"
+                  onClick={() => scrollToSection('sales-data-flow')}
+                  className="h-11 px-6 inline-flex items-center gap-2 text-sm font-semibold text-white bg-white/5 hover:bg-white/10 border border-white/15 rounded-xl transition-colors whitespace-nowrap"
                 >
-                  Create Manufacturer Account
+                  {cfg.hero.secondaryCta || 'See How Data Flows'}
+                </button>
+              </div>
+
+              <div className="pt-1 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => !isPreview && onOpenAuth('signin')}
+                  className="inline-flex items-center gap-1.5 text-emerald-300 hover:text-emerald-200 font-medium transition-colors w-fit"
+                >
+                  <span>Already approved? Manufacturer Portal Login</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               </div>
 
               {cfg.hero.trustNote && (
-                <p className="text-xs text-slate-400 pt-1">{cfg.hero.trustNote}</p>
+                <p className="text-xs text-slate-400 border-t border-white/10 pt-4 max-w-2xl">
+                  {cfg.hero.trustNote}
+                </p>
               )}
             </div>
 
-            {/* Interactive Architecture Preview Card (No Fake Revenue/Logos) */}
+            {/* Right-side 4-Module Architecture Preview Card */}
             <div className="lg:col-span-5">
               <div className="rounded-2xl border border-white/10 bg-slate-900/90 p-5 sm:p-6 shadow-2xl space-y-4">
                 <div className="flex items-center justify-between border-b border-white/10 pb-3.5">
                   <div>
-                    <div className="text-[11px] uppercase tracking-wider font-semibold text-cyan-400">
-                      Privacy-Scoped Data Pipeline
+                    <div className="text-[11px] uppercase tracking-wider font-semibold text-emerald-400">
+                      Platform Architecture
                     </div>
                     <div className="text-sm font-semibold text-white mt-0.5">
-                      Zero-Competitor-Exposure Workspace
+                      Four Core Brand Intelligence Modules
                     </div>
                   </div>
                   <Lock className="w-5 h-5 text-emerald-400 shrink-0" />
@@ -199,43 +295,43 @@ export function ManufacturerLandingPage({
                 <div className="space-y-3">
                   {[
                     {
-                      step: '01',
-                      label: 'POS Barcode Telemetry',
-                      detail: 'Live SKU units, MRP vs selling price, state/city/pincode metadata.',
-                      accent: 'text-cyan-300 border-cyan-500/30 bg-cyan-500/10',
+                      num: '01',
+                      title: 'Global SKU & MRP Sync',
+                      desc: 'Publish barcodes, pack sizes, and MRPs once—synced live to connected retail POS counters.',
+                      tone: 'text-emerald-300 bg-emerald-500/10 border-emerald-400/25',
                     },
                     {
-                      step: '02',
-                      label: 'Approved Keyword Firewall',
-                      detail: 'Word-boundary scoping + negative exclusions enforced server-side.',
-                      accent: 'text-emerald-300 border-emerald-500/30 bg-emerald-500/10',
+                      num: '02',
+                      title: 'Official State → District → Pincode Sales',
+                      desc: 'Postal-verified India Post hierarchy for own-brand velocity and uncovered pincode mapping.',
+                      tone: 'text-sky-300 bg-sky-500/10 border-sky-400/25',
                     },
                     {
-                      step: '03',
-                      label: 'k-Anonymity Benchmark Gate',
-                      detail: 'Category share unlocked only at >= 3 companies & >= 3 stores.',
-                      accent: 'text-indigo-300 border-indigo-500/30 bg-indigo-500/10',
+                      num: '03',
+                      title: 'Two-Tier Competitor Privacy Firewall',
+                      desc: 'Server-side keyword scoping plus k-anonymity benchmark gate (>= 3 companies & >= 3 stores).',
+                      tone: 'text-indigo-300 bg-indigo-500/10 border-indigo-400/25',
                     },
                     {
-                      step: '04',
-                      label: 'Grounded AI Market Analyst',
-                      detail: 'Structured tool-called insights with audited date windows & sources.',
-                      accent: 'text-amber-300 border-amber-500/30 bg-amber-500/10',
+                      num: '04',
+                      title: 'Data-Grounded AI Market Analyst',
+                      desc: 'Ask natural-language territory questions answered strictly from live audited POS tool calls.',
+                      tone: 'text-amber-300 bg-amber-500/10 border-amber-400/25',
                     },
-                  ].map((node) => (
+                  ].map((mod) => (
                     <div
-                      key={node.step}
+                      key={mod.num}
                       className="flex items-start gap-3 p-3 rounded-xl bg-white/[0.03] border border-white/10"
                     >
                       <span
-                        className={`px-2 py-0.5 text-[11px] font-mono font-semibold border rounded-md shrink-0 ${node.accent}`}
+                        className={`px-2 py-0.5 text-[11px] font-mono font-semibold border rounded-md shrink-0 ${mod.tone}`}
                       >
-                        {node.step}
+                        {mod.num}
                       </span>
                       <div className="min-w-0">
-                        <div className="text-xs font-semibold text-white">{node.label}</div>
+                        <div className="text-xs font-semibold text-white">{mod.title}</div>
                         <div className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
-                          {node.detail}
+                          {mod.desc}
                         </div>
                       </div>
                     </div>
@@ -246,344 +342,114 @@ export function ManufacturerLandingPage({
           </div>
         </section>
 
-        {/* Capabilities Bento Grid */}
+        {/* Section 2 — How Manufacturers Benefit (Light White 6-Card Grid) */}
         {cfg.capabilities.visible && (
-          <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 sm:py-20 space-y-10">
-            <div className="max-w-3xl space-y-2.5">
-              {cfg.capabilities.badge && (
-                <div className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
-                  {cfg.capabilities.badge}
-                </div>
-              )}
-              <h2 className="text-2xl sm:text-3xl font-semibold text-white tracking-tight">
-                {cfg.capabilities.title}
-              </h2>
-              <p className="text-sm sm:text-base text-slate-400 leading-relaxed">
-                {cfg.capabilities.subtitle}
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-              {cfg.capabilities.items.map((item, idx) => {
-                const Icon = CAPABILITY_ICONS[idx % CAPABILITY_ICONS.length];
-                return (
-                  <div
-                    key={item.id}
-                    className="rounded-2xl border border-white/10 bg-slate-900/60 hover:bg-slate-900 p-6 transition-colors space-y-3"
-                  >
-                    <div className="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-400/20 flex items-center justify-center">
-                      <Icon className="w-5 h-5 text-emerald-400" />
-                    </div>
-                    <h3 className="text-base font-semibold text-white">{item.title}</h3>
-                    <p className="text-sm text-slate-400 leading-relaxed">{item.description}</p>
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-        )}
-
-        {/* Two-Tier Privacy Firewall Section */}
-        {cfg.privacyFirewall.visible && (
-          <section className="border-y border-white/10 bg-slate-950/60">
+          <section id="benefits" className="scroll-mt-20 bg-white border-b border-slate-200">
             <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 sm:py-20 space-y-10">
               <div className="max-w-3xl space-y-2.5">
-                {cfg.privacyFirewall.badge && (
-                  <div className="text-xs font-semibold uppercase tracking-wider text-cyan-400">
-                    {cfg.privacyFirewall.badge}
+                {cfg.capabilities.badge && (
+                  <div className="text-xs font-semibold uppercase tracking-wider text-emerald-700">
+                    {cfg.capabilities.badge}
                   </div>
                 )}
-                <h2 className="text-2xl sm:text-3xl font-semibold text-white tracking-tight">
-                  {cfg.privacyFirewall.title}
+                <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight text-balance">
+                  {cfg.capabilities.title}
                 </h2>
-                <p className="text-sm sm:text-base text-slate-400 leading-relaxed">
-                  {cfg.privacyFirewall.subtitle}
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-                {cfg.privacyFirewall.pillars.map((pillar, idx) => (
-                  <div
-                    key={pillar.id}
-                    className="rounded-2xl border border-cyan-500/20 bg-gradient-to-b from-cyan-500/[0.06] to-transparent p-6 space-y-2.5"
-                  >
-                    <span className="font-mono text-xs font-semibold text-cyan-300">
-                      FIREWALL 0{idx + 1}
-                    </span>
-                    <h3 className="text-base font-semibold text-white">{pillar.title}</h3>
-                    <p className="text-sm text-slate-300 leading-relaxed">{pillar.description}</p>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </section>
-        )}
-
-        {/* Decision-Grade Highlights + How It Works */}
-        {cfg.analyticsShowcase.visible && (
-          <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 sm:py-20 space-y-10">
-            <div className="max-w-3xl space-y-2">
-              <h2 className="text-2xl sm:text-3xl font-semibold text-white tracking-tight">
-                {cfg.analyticsShowcase.title}
-              </h2>
-              <p className="text-sm sm:text-base text-slate-400 leading-relaxed">
-                {cfg.analyticsShowcase.subtitle}
-              </p>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              {cfg.analyticsShowcase.metrics.map((metric) => (
-                <div
-                  key={metric.id}
-                  className="rounded-xl border border-white/10 bg-white/[0.03] p-5 space-y-1.5"
-                >
-                  <div className="text-sm font-semibold text-emerald-300 font-mono">
-                    {metric.title}
-                  </div>
-                  <p className="text-xs text-slate-400 leading-relaxed">{metric.description}</p>
-                </div>
-              ))}
-            </div>
-          </section>
-        )}
-
-        {cfg.howItWorks.visible && (
-          <section className="border-t border-white/10 bg-slate-900/40">
-            <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 sm:py-20 space-y-10">
-              <div className="max-w-3xl space-y-2">
-                <h2 className="text-2xl sm:text-3xl font-semibold text-white tracking-tight">
-                  {cfg.howItWorks.title}
-                </h2>
-                <p className="text-sm sm:text-base text-slate-400 leading-relaxed">
-                  {cfg.howItWorks.subtitle}
-                </p>
-              </div>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                {cfg.howItWorks.steps.map((step, idx) => (
-                  <div
-                    key={step.id}
-                    className="rounded-2xl border border-white/10 bg-[#0B1220] p-6 space-y-3"
-                  >
-                    <div className="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-400/30 text-emerald-300 font-mono text-sm font-semibold flex items-center justify-center">
-                      {idx + 1}
-                    </div>
-                    <h3 className="text-base font-semibold text-white">{step.title}</h3>
-                    <p className="text-sm text-slate-400 leading-relaxed">{step.description}</p>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </section>
-        )}
-
-        {/* B2B Inquiry Form */}
-        {cfg.inquiry.visible && (
-          <section
-            id="manufacturer-inquiry-section"
-            className="border-t border-white/10 bg-[#0B1220] scroll-mt-20"
-          >
-            <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-16 sm:py-20 space-y-8">
-              <div className="text-center max-w-2xl mx-auto space-y-2.5">
-                <h2 className="text-2xl sm:text-3xl font-semibold text-white tracking-tight">
-                  {cfg.inquiry.title}
-                </h2>
-                <p className="text-sm sm:text-base text-slate-400 leading-relaxed">
-                  {cfg.inquiry.subtitle}
-                </p>
-              </div>
-
-              {submitted ? (
-                <div className="rounded-2xl border border-emerald-400/30 bg-emerald-500/10 p-8 text-center space-y-3">
-                  <CheckCircle2 className="w-10 h-10 text-emerald-400 mx-auto" />
-                  <h3 className="text-lg font-semibold text-white">Onboarding Request Received</h3>
-                  <p className="text-sm text-emerald-100/90 max-w-xl mx-auto">
-                    {cfg.inquiry.successMessage}
+                {cfg.capabilities.subtitle && (
+                  <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
+                    {cfg.capabilities.subtitle}
                   </p>
-                  <div className="pt-2 flex flex-wrap justify-center gap-3">
-                    <button
-                      type="button"
-                      onClick={() => onOpenAuth('signup')}
-                      className="h-10 px-5 text-xs font-semibold text-slate-950 bg-emerald-400 hover:bg-emerald-300 rounded-lg"
-                    >
-                      Create Manufacturer Login
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSubmitted(false)}
-                      className="h-10 px-4 text-xs font-semibold text-slate-200 border border-white/15 rounded-lg hover:bg-white/5"
-                    >
-                      Submit Another Inquiry
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <form
-                  onSubmit={(e) => void handleInquirySubmit(e)}
-                  className="rounded-2xl border border-white/10 bg-slate-900/80 p-6 sm:p-8 space-y-5"
-                >
-                  {formError && (
-                    <div
-                      role="alert"
-                      className="px-4 py-2.5 text-xs text-rose-200 bg-rose-500/15 border border-rose-400/30 rounded-lg"
-                    >
-                      {formError}
-                    </div>
-                  )}
+                )}
+              </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div>
-                      <label htmlFor="mfg-inq-brand" className="block text-xs font-medium text-slate-300 mb-1.5">
-                        Company / Brand Name <span className="text-emerald-400">*</span>
-                      </label>
-                      <input
-                        id="mfg-inq-brand"
-                        required
-                        type="text"
-                        maxLength={FIELD_LIMITS.NAME_MAX}
-                        value={formState.brandName}
-                        onChange={(e) => setFormState((p) => ({ ...p, brandName: e.target.value }))}
-                        placeholder="e.g. Example Consumer Pvt. Ltd."
-                        className="w-full h-10 px-3 text-sm bg-[#0B1220] border border-white/15 rounded-lg text-white placeholder:text-slate-500 focus:border-emerald-400 outline-none"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="mfg-inq-contact" className="block text-xs font-medium text-slate-300 mb-1.5">
-                        Contact Person <span className="text-emerald-400">*</span>
-                      </label>
-                      <input
-                        id="mfg-inq-contact"
-                        required
-                        type="text"
-                        maxLength={FIELD_LIMITS.OWNER_NAME_MAX}
-                        value={formState.contactName}
-                        onChange={(e) =>
-                          setFormState((p) => ({ ...p, contactName: e.target.value }))
-                        }
-                        placeholder="Full name"
-                        className="w-full h-10 px-3 text-sm bg-[#0B1220] border border-white/15 rounded-lg text-white placeholder:text-slate-500 focus:border-emerald-400 outline-none"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="mfg-inq-email" className="block text-xs font-medium text-slate-300 mb-1.5">
-                        Work Email <span className="text-emerald-400">*</span>
-                      </label>
-                      <input
-                        id="mfg-inq-email"
-                        required
-                        type="email"
-                        maxLength={254}
-                        value={formState.email}
-                        onChange={(e) => setFormState((p) => ({ ...p, email: e.target.value }))}
-                        placeholder="brand.team@company.com"
-                        className="w-full h-10 px-3 text-sm bg-[#0B1220] border border-white/15 rounded-lg text-white placeholder:text-slate-500 focus:border-emerald-400 outline-none"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="mfg-inq-phone" className="block text-xs font-medium text-slate-300 mb-1.5">
-                        Phone / WhatsApp <span className="text-emerald-400">*</span>
-                      </label>
-                      <input
-                        id="mfg-inq-phone"
-                        required
-                        type="tel"
-                        maxLength={FIELD_LIMITS.INQUIRY_PHONE_MAX}
-                        value={formState.phone}
-                        onChange={(e) => setFormState((p) => ({ ...p, phone: e.target.value }))}
-                        placeholder="+91 98XXXXXXXX"
-                        className="w-full h-10 px-3 text-sm font-mono bg-[#0B1220] border border-white/15 rounded-lg text-white placeholder:text-slate-500 focus:border-emerald-400 outline-none"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="mfg-inq-cat" className="block text-xs font-medium text-slate-300 mb-1.5">
-                        Primary Category
-                      </label>
-                      <input
-                        id="mfg-inq-cat"
-                        type="text"
-                        maxLength={FIELD_LIMITS.CATEGORY_MAX}
-                        value={formState.category}
-                        onChange={(e) => setFormState((p) => ({ ...p, category: e.target.value }))}
-                        placeholder="e.g. Personal Care, Packaged Foods"
-                        className="w-full h-10 px-3 text-sm bg-[#0B1220] border border-white/15 rounded-lg text-white placeholder:text-slate-500 focus:border-emerald-400 outline-none"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="mfg-inq-skus" className="block text-xs font-medium text-slate-300 mb-1.5">
-                        Approximate SKU Count
-                      </label>
-                      <input
-                        id="mfg-inq-skus"
-                        type="text"
-                        maxLength={FIELD_LIMITS.SKU_COUNT_MAX}
-                        value={formState.skuCount}
-                        onChange={(e) => setFormState((p) => ({ ...p, skuCount: e.target.value }))}
-                        placeholder="e.g. 50 - 200 SKUs"
-                        className="w-full h-10 px-3 text-sm bg-[#0B1220] border border-white/15 rounded-lg text-white placeholder:text-slate-500 focus:border-emerald-400 outline-none"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label htmlFor="mfg-inq-notes" className="block text-xs font-medium text-slate-300 mb-1.5">
-                      Brands / Keywords / Territory Priorities
-                    </label>
-                    <textarea
-                      id="mfg-inq-notes"
-                      rows={3}
-                      maxLength={FIELD_LIMITS.INQUIRY_NOTES_MAX}
-                      value={formState.notes}
-                      onChange={(e) => setFormState((p) => ({ ...p, notes: e.target.value }))}
-                      placeholder="List sub-brands or states you want scoped in your analytics workspace..."
-                      className="w-full px-3 py-2.5 text-sm bg-[#0B1220] border border-white/15 rounded-lg text-white placeholder:text-slate-500 focus:border-emerald-400 outline-none resize-none"
-                    />
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                    <span className="text-xs text-slate-400">
-                      Requests go directly to QuickBill Super Admin for verification.
-                    </span>
-                    <button
-                      type="submit"
-                      disabled={submitting}
-                      className="h-11 px-6 inline-flex items-center gap-2 text-sm font-semibold text-slate-950 bg-emerald-400 hover:bg-emerald-300 disabled:bg-emerald-600 rounded-xl transition-colors"
-                    >
-                      {submitting ? 'Submitting...' : cfg.hero.primaryCta}
-                      <ArrowRight className="w-4 h-4" />
-                    </button>
-                  </div>
-                </form>
-              )}
-            </div>
-          </section>
-        )}
-
-        {/* FAQs */}
-        {cfg.faqs.visible && cfg.faqs.items.length > 0 && (
-          <section className="border-t border-white/10 bg-slate-950/50">
-            <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-16 space-y-6">
-              <h2 className="text-2xl font-semibold text-white text-center">{cfg.faqs.title}</h2>
-              <div className="space-y-3">
-                {cfg.faqs.items.map((faq) => {
-                  const open = openFaqId === faq.id;
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+                {cfg.capabilities.items.map((item, idx) => {
+                  const Icon = BENEFIT_ICONS[idx % BENEFIT_ICONS.length];
                   return (
                     <div
-                      key={faq.id}
-                      className="rounded-xl border border-white/10 bg-slate-900/70 overflow-hidden"
+                      key={item.id}
+                      className="rounded-xl border border-slate-200 bg-slate-50/70 hover:bg-white hover:border-slate-300 p-6 transition-colors space-y-3"
                     >
-                      <button
-                        type="button"
-                        onClick={() => setOpenFaqId(open ? null : faq.id)}
-                        className="w-full px-5 py-4 flex items-center justify-between gap-4 text-left"
-                      >
-                        <span className="text-sm font-semibold text-white">{faq.question}</span>
-                        <ChevronDown
-                          className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${
-                            open ? 'rotate-180' : ''
-                          }`}
-                        />
-                      </button>
-                      {open && (
-                        <div className="px-5 pb-4 text-sm text-slate-300 leading-relaxed border-t border-white/5 pt-3">
-                          {faq.answer}
+                      <div className="w-10 h-10 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-center">
+                        <Icon className="w-5 h-5 text-emerald-700" />
+                      </div>
+                      <h3 className="text-base font-semibold text-slate-900">{item.title}</h3>
+                      <p className="text-sm text-slate-600 leading-relaxed">{item.description}</p>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* Section 3 — How We Onboard & Retain Retailers Across India (Slate 4-Pillar Band) */}
+        {cfg.retailerOnboarding.visible && (
+          <section
+            id="retailer-onboarding"
+            className="scroll-mt-20 bg-slate-50 border-b border-slate-200"
+          >
+            <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 sm:py-20 space-y-10">
+              <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6">
+                <div className="max-w-3xl space-y-2.5">
+                  {cfg.retailerOnboarding.badge && (
+                    <div className="text-xs font-semibold uppercase tracking-wider text-emerald-700">
+                      {cfg.retailerOnboarding.badge}
+                    </div>
+                  )}
+                  <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight text-balance">
+                    {cfg.retailerOnboarding.title}
+                  </h2>
+                  {cfg.retailerOnboarding.subtitle && (
+                    <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
+                      {cfg.retailerOnboarding.subtitle}
+                    </p>
+                  )}
+                </div>
+
+                <div className="bg-white border border-emerald-200 rounded-xl px-5 py-3.5 shrink-0">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                    Current Retailer Plan
+                  </div>
+                  <div className="mt-1 font-mono text-lg font-bold text-emerald-700 tabular-nums">
+                    {formatINR(subConfig.monthlyPrice, true)}
+                    <span className="text-xs font-sans font-medium text-slate-600">/month</span>
+                  </div>
+                  <div className="text-xs text-slate-600">
+                    {subConfig.yearlyDiscountPercent}% yearly discount ({formatINR(yearlyPrice, true)}/yr)
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
+                {cfg.retailerOnboarding.pillars.map((pillar, idx) => {
+                  const Icon = ONBOARDING_ICONS[idx % ONBOARDING_ICONS.length];
+                  const isPricingPillar =
+                    pillar.title.toLowerCase().includes('pricing') || pillar.id === 'mron-2';
+                  return (
+                    <div
+                      key={pillar.id}
+                      className="rounded-xl border border-slate-200 bg-white p-6 flex flex-col justify-between gap-4"
+                    >
+                      <div className="space-y-3">
+                        <div className="flex items-center justify-between">
+                          <div className="w-9 h-9 rounded-lg bg-slate-900 text-emerald-400 flex items-center justify-center shrink-0">
+                            <Icon className="w-4 h-4" />
+                          </div>
+                          <span className="font-mono text-xs font-semibold text-slate-400">
+                            0{idx + 1}
+                          </span>
+                        </div>
+                        <h3 className="text-base font-semibold text-slate-900">{pillar.title}</h3>
+                        <p className="text-sm text-slate-600 leading-relaxed">
+                          {pillar.description}
+                        </p>
+                      </div>
+
+                      {isPricingPillar && (
+                        <div className="pt-3 border-t border-slate-100 text-xs font-medium text-emerald-800">
+                          Live rate: {formatINR(subConfig.monthlyPrice, true)}/month · Save{' '}
+                          {subConfig.yearlyDiscountPercent}% yearly
                         </div>
                       )}
                     </div>
@@ -594,40 +460,512 @@ export function ManufacturerLandingPage({
           </section>
         )}
 
-        {/* Bottom CTA Banner */}
-        <section className="border-t border-white/10 bg-gradient-to-r from-emerald-950/60 via-[#0B1220] to-cyan-950/50">
-          <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-14 text-center space-y-4">
-            <h2 className="text-2xl sm:text-3xl font-semibold text-white">
-              {cfg.ctaBanner.headline}
-            </h2>
-            <p className="text-sm sm:text-base text-slate-300 max-w-2xl mx-auto">
-              {cfg.ctaBanner.subtext}
-            </p>
-            <div className="pt-2 flex flex-wrap justify-center gap-3">
-              <button
-                type="button"
-                onClick={scrollToInquiry}
-                className="h-11 px-6 inline-flex items-center gap-2 text-sm font-semibold text-slate-950 bg-emerald-400 hover:bg-emerald-300 rounded-xl"
-              >
-                {cfg.ctaBanner.buttonLabel}
-                <ArrowRight className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => onOpenAuth('signin')}
-                className="h-11 px-6 text-sm font-semibold text-white border border-white/20 hover:bg-white/5 rounded-xl"
-              >
-                Manufacturer Sign In
-              </button>
+        {/* Section 4 — How Manufacturers Get Retailer Sales Data (Dark Navy Pipeline + Privacy Box) */}
+        {cfg.salesDataFlow.visible && (
+          <section
+            id="sales-data-flow"
+            className="scroll-mt-20 bg-[#0B1220] text-slate-100 border-b border-slate-800"
+          >
+            <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 sm:py-20 space-y-12">
+              <div className="max-w-3xl space-y-2.5">
+                {cfg.salesDataFlow.badge && (
+                  <div className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
+                    {cfg.salesDataFlow.badge}
+                  </div>
+                )}
+                <h2 className="text-2xl sm:text-3xl font-bold text-white tracking-tight text-balance">
+                  {cfg.salesDataFlow.title}
+                </h2>
+                {cfg.salesDataFlow.subtitle && (
+                  <p className="text-sm sm:text-base text-slate-300 leading-relaxed">
+                    {cfg.salesDataFlow.subtitle}
+                  </p>
+                )}
+              </div>
+
+              {/* Connected 4-Step Pipeline */}
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
+                {cfg.salesDataFlow.steps.map((step, idx) => {
+                  const Icon = FLOW_ICONS[idx % FLOW_ICONS.length];
+                  const isLast = idx === cfg.salesDataFlow.steps.length - 1;
+                  return (
+                    <div key={step.id} className="relative flex flex-col">
+                      <div className="h-full rounded-xl border border-white/10 bg-slate-900/80 p-6 flex flex-col gap-3">
+                        <div className="flex items-center justify-between">
+                          <span className="font-mono text-xs font-semibold text-emerald-400">
+                            STEP 0{idx + 1}
+                          </span>
+                          <span className="w-8 h-8 rounded-lg bg-emerald-500/10 border border-emerald-400/25 inline-flex items-center justify-center">
+                            <Icon className="w-4 h-4 text-emerald-400" />
+                          </span>
+                        </div>
+                        <h3 className="text-base font-semibold text-white">{step.title}</h3>
+                        <p className="text-sm text-slate-300 leading-relaxed">{step.description}</p>
+                      </div>
+                      {!isLast && (
+                        <div
+                          aria-hidden="true"
+                          className="hidden lg:flex items-center justify-center absolute -right-4 top-1/2 -translate-y-1/2 z-10 w-6 h-6 rounded-full bg-slate-800 border border-slate-700 text-emerald-400"
+                        >
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Privacy & Trust Guarantee Callout Box */}
+              {cfg.salesDataFlow.privacyPoints.length > 0 && (
+                <div className="rounded-2xl border border-emerald-400/25 bg-emerald-950/30 p-6 sm:p-8 space-y-5">
+                  <div className="flex items-center gap-2.5">
+                    <ShieldCheck className="w-5 h-5 text-emerald-400 shrink-0" />
+                    <h3 className="text-lg font-semibold text-white">
+                      {cfg.salesDataFlow.privacyTitle || 'Privacy & Trust Guarantee'}
+                    </h3>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+                    {cfg.salesDataFlow.privacyPoints.map((pt) => (
+                      <div
+                        key={pt.id}
+                        className="rounded-xl border border-white/10 bg-[#0B1220]/70 p-4 space-y-1.5"
+                      >
+                        <div className="flex items-center gap-2 text-sm font-semibold text-emerald-300">
+                          <CheckCircle2 className="w-4 h-4 shrink-0" />
+                          <span>{pt.title}</span>
+                        </div>
+                        <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                          {pt.description}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
-          </div>
-        </section>
+          </section>
+        )}
+
+        {/* Decision-Grade Architecture Highlights (Optional Light Strip) */}
+        {cfg.analyticsShowcase.visible && (
+          <section className="bg-white border-b border-slate-200">
+            <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14 sm:py-16 space-y-8">
+              <div className="max-w-3xl space-y-2">
+                <h2 className="text-2xl font-bold text-slate-900 tracking-tight">
+                  {cfg.analyticsShowcase.title}
+                </h2>
+                <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
+                  {cfg.analyticsShowcase.subtitle}
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                {cfg.analyticsShowcase.metrics.map((metric) => (
+                  <div
+                    key={metric.id}
+                    className="rounded-xl border border-slate-200 bg-slate-50 p-5 space-y-1.5"
+                  >
+                    <div className="text-sm font-semibold text-slate-900 font-mono">
+                      {metric.title}
+                    </div>
+                    <p className="text-xs text-slate-600 leading-relaxed">{metric.description}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* Section 5 — Brand Onboarding Request Form (#onboard) */}
+        {cfg.inquiry.visible && (
+          <section id="onboard" className="scroll-mt-20 bg-slate-50 border-b border-slate-200">
+            <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 sm:py-20 space-y-10">
+              <div className="max-w-2xl space-y-2">
+                <div className="text-xs font-semibold uppercase tracking-wider text-emerald-700">
+                  Brand Onboarding
+                </div>
+                <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
+                  {cfg.inquiry.title}
+                </h2>
+                <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
+                  {cfg.inquiry.subtitle}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+                {/* Form Column */}
+                <div className="lg:col-span-8">
+                  {submittedBrand ? (
+                    <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-8 space-y-4">
+                      <div className="flex items-start gap-3">
+                        <CheckCircle2 className="w-6 h-6 text-emerald-700 shrink-0 mt-0.5" />
+                        <div className="space-y-2">
+                          <h3 className="text-lg font-semibold text-emerald-950">
+                            Onboarding request received for {submittedBrand}
+                          </h3>
+                          <p className="text-sm text-emerald-900 leading-relaxed">
+                            {cfg.inquiry.successMessage}
+                          </p>
+                          <div className="pt-2 flex flex-wrap gap-3">
+                            <button
+                              type="button"
+                              onClick={() => !isPreview && onOpenAuth('signup')}
+                              className="h-10 px-5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg"
+                            >
+                              Create Manufacturer Login
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSubmittedBrand('')}
+                              className="h-10 px-4 text-xs font-semibold text-emerald-900 bg-white border border-emerald-300 rounded-lg hover:bg-emerald-100"
+                            >
+                              Submit Another Request
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <form
+                      onSubmit={(e) => void handleInquirySubmit(e)}
+                      noValidate
+                      className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 space-y-5 shadow-xs"
+                    >
+                      {formError && (
+                        <div
+                          role="alert"
+                          className="px-4 py-2.5 text-xs text-rose-900 bg-rose-50 border border-rose-200 rounded-lg"
+                        >
+                          {formError}
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div>
+                          <label
+                            htmlFor="mfg-inq-brand"
+                            className="block text-xs font-semibold text-slate-700 mb-1.5"
+                          >
+                            Company Name <span className="text-rose-600">*</span>
+                          </label>
+                          <input
+                            id="mfg-inq-brand"
+                            required
+                            type="text"
+                            maxLength={FIELD_LIMITS.NAME_MAX}
+                            value={formState.brandName}
+                            onChange={(e) =>
+                              setFormState((p) => ({ ...p, brandName: e.target.value }))
+                            }
+                            placeholder="Legal company or manufacturer name"
+                            className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-emerald-700 outline-none"
+                          />
+                        </div>
+
+                        <div>
+                          <label
+                            htmlFor="mfg-inq-keywords"
+                            className="block text-xs font-semibold text-slate-700 mb-1.5"
+                          >
+                            Brands / Keywords to Track
+                          </label>
+                          <input
+                            id="mfg-inq-keywords"
+                            type="text"
+                            maxLength={160}
+                            value={formState.keywords}
+                            onChange={(e) =>
+                              setFormState((p) => ({ ...p, keywords: e.target.value }))
+                            }
+                            placeholder="Comma-separated brand names"
+                            className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-emerald-700 outline-none"
+                          />
+                        </div>
+
+                        <div>
+                          <label
+                            htmlFor="mfg-inq-contact"
+                            className="block text-xs font-semibold text-slate-700 mb-1.5"
+                          >
+                            Contact Person <span className="text-rose-600">*</span>
+                          </label>
+                          <input
+                            id="mfg-inq-contact"
+                            required
+                            type="text"
+                            maxLength={FIELD_LIMITS.OWNER_NAME_MAX}
+                            value={formState.contactName}
+                            onChange={(e) =>
+                              setFormState((p) => ({ ...p, contactName: e.target.value }))
+                            }
+                            placeholder="Full name"
+                            className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-emerald-700 outline-none"
+                          />
+                        </div>
+
+                        <div>
+                          <label
+                            htmlFor="mfg-inq-email"
+                            className="block text-xs font-semibold text-slate-700 mb-1.5"
+                          >
+                            Work Email <span className="text-rose-600">*</span>
+                          </label>
+                          <input
+                            id="mfg-inq-email"
+                            required
+                            type="email"
+                            maxLength={254}
+                            value={formState.email}
+                            onChange={(e) =>
+                              setFormState((p) => ({ ...p, email: e.target.value }))
+                            }
+                            placeholder="name@company.com"
+                            className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-emerald-700 outline-none"
+                          />
+                        </div>
+
+                        <div>
+                          <label
+                            htmlFor="mfg-inq-phone"
+                            className="block text-xs font-semibold text-slate-700 mb-1.5"
+                          >
+                            Phone / WhatsApp <span className="text-rose-600">*</span>
+                          </label>
+                          <input
+                            id="mfg-inq-phone"
+                            required
+                            type="tel"
+                            maxLength={FIELD_LIMITS.INQUIRY_PHONE_MAX}
+                            value={formState.phone}
+                            onChange={(e) =>
+                              setFormState((p) => ({ ...p, phone: e.target.value }))
+                            }
+                            placeholder="+91 98XXXXXXXX"
+                            className="w-full h-10 px-3 text-sm font-mono bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-emerald-700 outline-none"
+                          />
+                        </div>
+
+                        <div>
+                          <label
+                            htmlFor="mfg-inq-cat"
+                            className="block text-xs font-semibold text-slate-700 mb-1.5"
+                          >
+                            Primary Categories
+                          </label>
+                          <input
+                            id="mfg-inq-cat"
+                            type="text"
+                            maxLength={FIELD_LIMITS.CATEGORY_MAX}
+                            value={formState.category}
+                            onChange={(e) =>
+                              setFormState((p) => ({ ...p, category: e.target.value }))
+                            }
+                            placeholder="e.g. FMCG, Personal Care, Cosmetics"
+                            className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-emerald-700 outline-none"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="mfg-inq-territories"
+                          className="block text-xs font-semibold text-slate-700 mb-1.5"
+                        >
+                          Target States / Districts
+                        </label>
+                        <input
+                          id="mfg-inq-territories"
+                          type="text"
+                          maxLength={160}
+                          value={formState.targetTerritories}
+                          onChange={(e) =>
+                            setFormState((p) => ({ ...p, targetTerritories: e.target.value }))
+                          }
+                          placeholder="e.g. Maharashtra, Gujarat, Delhi NCR"
+                          className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-emerald-700 outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="mfg-inq-notes"
+                          className="block text-xs font-semibold text-slate-700 mb-1.5"
+                        >
+                          Notes
+                        </label>
+                        <textarea
+                          id="mfg-inq-notes"
+                          rows={3}
+                          maxLength={FIELD_LIMITS.INQUIRY_NOTES_MAX}
+                          value={formState.notes}
+                          onChange={(e) =>
+                            setFormState((p) => ({ ...p, notes: e.target.value }))
+                          }
+                          placeholder="Share any SKU catalog details or preferred callback timing"
+                          className="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-emerald-700 outline-none resize-none"
+                        />
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                        <span className="text-xs text-slate-500">
+                          Reviewed directly by QuickBill Super Admin before workspace activation.
+                        </span>
+                        <button
+                          type="submit"
+                          disabled={submitting}
+                          className="h-11 px-6 inline-flex items-center gap-2 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:bg-emerald-400 rounded-xl transition-colors whitespace-nowrap"
+                        >
+                          {submitting ? 'Submitting...' : cfg.hero.primaryCta || 'Onboard Your Brand'}
+                          <ArrowRight className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </div>
+
+                {/* Direct Contact & Portal Access Side Card */}
+                <aside className="lg:col-span-4 space-y-5">
+                  <div className="rounded-2xl bg-[#0B1220] text-slate-100 p-6 space-y-4">
+                    <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-emerald-400">
+                      <Building2 className="w-4 h-4" />
+                      <span>Direct Brand Desk</span>
+                    </div>
+                    <p className="text-sm text-slate-300 leading-relaxed">
+                      Reach our onboarding team directly to verify your legal entity and lock your
+                      approved brand keywords.
+                    </p>
+
+                    <div className="space-y-3 border-t border-white/10 pt-4 text-sm">
+                      {siteConfig.brand.supportEmail && (
+                        <a
+                          href={`mailto:${siteConfig.brand.supportEmail}?subject=Manufacturer%20Brand%20Onboarding`}
+                          className="flex items-center gap-2.5 text-slate-200 hover:text-emerald-300 transition-colors"
+                        >
+                          <Mail className="w-4 h-4 text-emerald-400 shrink-0" />
+                          <span className="font-mono text-xs sm:text-sm break-all">
+                            {siteConfig.brand.supportEmail}
+                          </span>
+                        </a>
+                      )}
+                      {whatsappDigits && (
+                        <a
+                          href={`https://wa.me/${whatsappDigits}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="flex items-center gap-2.5 text-slate-200 hover:text-emerald-300 transition-colors"
+                        >
+                          <MessageSquare className="w-4 h-4 text-emerald-400 shrink-0" />
+                          <span className="font-mono text-xs sm:text-sm">
+                            WhatsApp: {siteConfig.brand.supportWhatsapp}
+                          </span>
+                        </a>
+                      )}
+                    </div>
+
+                    <div className="border-t border-white/10 pt-4 space-y-2.5">
+                      <div className="text-xs text-slate-400">Already verified by Admin?</div>
+                      <button
+                        type="button"
+                        onClick={() => !isPreview && onOpenAuth('signin')}
+                        className="w-full h-10 px-4 inline-flex items-center justify-center gap-2 text-xs font-semibold text-slate-950 bg-emerald-400 hover:bg-emerald-300 rounded-lg transition-colors"
+                      >
+                        Manufacturer Portal Login
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </aside>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* FAQs */}
+        {cfg.faqs.visible && cfg.faqs.items.length > 0 && (
+          <section className="bg-white border-b border-slate-200">
+            <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-16 space-y-6">
+              <h2 className="text-2xl font-bold text-slate-900 text-center">{cfg.faqs.title}</h2>
+              <div className="space-y-3">
+                {cfg.faqs.items.map((faq) => {
+                  const open = openFaqId === faq.id;
+                  return (
+                    <div
+                      key={faq.id}
+                      className="rounded-xl border border-slate-200 bg-slate-50/70 overflow-hidden"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setOpenFaqId(open ? null : faq.id)}
+                        className="w-full px-5 py-4 flex items-center justify-between gap-4 text-left"
+                      >
+                        <span className="text-sm font-semibold text-slate-900">{faq.question}</span>
+                        <ChevronDown
+                          className={`w-4 h-4 text-slate-500 shrink-0 transition-transform ${
+                            open ? 'rotate-180' : ''
+                          }`}
+                        />
+                      </button>
+                      {open && (
+                        <div className="px-5 pb-4 text-sm text-slate-600 leading-relaxed border-t border-slate-200/70 pt-3 bg-white">
+                          {faq.answer}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </section>
+        )}
       </main>
 
-      <footer className="border-t border-white/10 bg-[#080D18] py-6 px-4 sm:px-6 lg:px-8">
-        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-400">
-          <span>{siteConfig.brand.footerText || 'QuickBill Global Retail POS & Brand Intelligence'}</span>
-          <span>{siteConfig.brand.supportEmail}</span>
+      {/* Section 6 — Dark Slate Manufacturer Footer */}
+      <footer className="bg-[#0F172A] text-slate-300 border-t border-slate-800">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
+          <div>
+            <div className="text-sm font-bold text-white">
+              {siteConfig.brand.appName || 'QuickBill'}{' '}
+              <span className="font-normal text-slate-400">· Brand Intelligence</span>
+            </div>
+            <div className="mt-1 text-xs text-slate-400">
+              {siteConfig.brand.footerText ||
+                'Privacy-safe retail sell-out analytics & global catalog sync'}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs font-medium">
+            <button
+              type="button"
+              onClick={() => !isPreview && onOpenAuth('signin')}
+              className="text-emerald-400 hover:text-emerald-300 transition-colors whitespace-nowrap"
+            >
+              Manufacturer Portal Login
+            </button>
+            {onOpenPartnerAuth && (
+              <button
+                type="button"
+                onClick={() => !isPreview && onOpenPartnerAuth('signin')}
+                className="text-slate-300 hover:text-white transition-colors whitespace-nowrap"
+              >
+                Partner / Reseller Login
+              </button>
+            )}
+            {onOpenRetailerAuth && (
+              <button
+                type="button"
+                onClick={() => !isPreview && onOpenRetailerAuth('signin')}
+                className="text-slate-300 hover:text-white transition-colors whitespace-nowrap"
+              >
+                Retailer Login
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onBackHome}
+              className="text-slate-300 hover:text-white transition-colors whitespace-nowrap"
+            >
+              Back to Main Home
+            </button>
+          </div>
         </div>
       </footer>
     </div>

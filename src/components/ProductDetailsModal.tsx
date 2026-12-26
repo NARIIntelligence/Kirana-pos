@@ -4,6 +4,11 @@ import { BarcodeStatus, InlineVariant } from '../types/models';
 import { formatINR } from '../utils/format';
 import { extractCompanyName } from '../utils/companyExtractor';
 import { sanitizeProductAttributes } from '../utils/productSanitizer';
+import {
+  buildProxyImageUrl,
+  containsThirdPartyMarketplaceUrl,
+  scrubThirdPartyUrlsInText,
+} from '../utils/manufacturerImageMask';
 
 export interface ProductDetailViewData {
   barcode: string;
@@ -69,6 +74,7 @@ interface ProductDetailsModalProps {
   onSelectProduct?: (product: ProductDetailViewData) => void;
   onRunOcrOnPhoto?: (imageUrl: string) => Promise<void> | void;
   ocrBusyUrl?: string | null;
+  maskThirdPartyUrls?: boolean;
   onClose: () => void;
 }
 
@@ -78,6 +84,7 @@ export function ProductDetailsModal({
   onSelectProduct,
   onRunOcrOnPhoto,
   ocrBusyUrl = null,
+  maskThirdPartyUrls = false,
   onClose,
 }: ProductDetailsModalProps) {
   const [activeImageIdx, setActiveImageIdx] = useState(0);
@@ -123,13 +130,34 @@ export function ProductDetailsModal({
     gallery.unshift(product.imageUrl);
   }
 
-  const activeImage = gallery[activeImageIdx] || gallery[0] || '';
+  const safeGallery = maskThirdPartyUrls
+    ? gallery.map((img, idx) =>
+        img.startsWith('/api/media/product-image/') || img.startsWith('data:image/')
+          ? img
+          : buildProxyImageUrl(product.barcode, idx),
+      )
+    : gallery;
+
+  const activeImage = safeGallery[activeImageIdx] || safeGallery[0] || '';
   const hasActiveImage = Boolean(activeImage && !failedUrls[activeImage]);
 
   // Always strip seller, return policy, disclaimer, and third-party marketplace keys on render
-  const sanitizedAttrs = sanitizeProductAttributes(product.attributes);
+  const rawSanitizedAttrs = sanitizeProductAttributes(product.attributes);
+  const sanitizedAttrs = maskThirdPartyUrls
+    ? Object.fromEntries(
+        Object.entries(rawSanitizedAttrs).filter(
+          ([k, v]) => !containsThirdPartyMarketplaceUrl(k) && !containsThirdPartyMarketplaceUrl(v),
+        ),
+      )
+    : rawSanitizedAttrs;
   const attrEntries = Object.entries(sanitizedAttrs);
   const displayCompany = product.companyName || extractCompanyName(sanitizedAttrs);
+  const displayHighlights = maskThirdPartyUrls && product.highlights
+    ? product.highlights.map((h) => scrubThirdPartyUrlsInText(h)).filter(Boolean)
+    : product.highlights;
+  const displayDescription = maskThirdPartyUrls && product.description
+    ? scrubThirdPartyUrlsInText(product.description)
+    : product.description;
 
   const groupedSiblings =
     relatedProducts && relatedProducts.length > 1 ? relatedProducts : [];
@@ -292,11 +320,11 @@ export function ProductDetailsModal({
                 </button>
               )}
 
-              {gallery.length > 1 && (
+              {safeGallery.length > 1 && (
                 <div className="flex items-center gap-2 overflow-x-auto pb-1">
-                  {gallery.map((img, idx) => (
+                  {safeGallery.map((img, idx) => (
                     <button
-                      key={img}
+                      key={`${img}-${idx}`}
                       type="button"
                       onClick={() => setActiveImageIdx(idx)}
                       aria-label={`View photo ${idx + 1}`}
@@ -363,26 +391,26 @@ export function ProductDetailsModal({
                 </div>
               </div>
 
-              {product.highlights && product.highlights.length > 0 && (
+              {displayHighlights && displayHighlights.length > 0 && (
                 <div>
                   <h3 className="text-xs font-semibold text-slate-700 uppercase tracking-wide mb-1.5">
                     Key Highlights
                   </h3>
                   <ul className="space-y-1 text-sm text-slate-700 list-disc pl-5">
-                    {product.highlights.map((item, i) => (
+                    {displayHighlights.map((item, i) => (
                       <li key={i}>{item}</li>
                     ))}
                   </ul>
                 </div>
               )}
 
-              {product.description && (
+              {displayDescription && (
                 <div>
                   <h3 className="text-xs font-semibold text-slate-700 uppercase tracking-wide mb-1.5">
                     Description
                   </h3>
                   <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-line">
-                    {product.description}
+                    {displayDescription}
                   </p>
                 </div>
               )}

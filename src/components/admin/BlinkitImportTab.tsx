@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Barcode,
+  Camera,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -14,6 +15,7 @@ import {
   Square,
   UploadCloud,
 } from 'lucide-react';
+import { CameraBarcodeScanner } from '../CameraBarcodeScanner';
 import {
   enrichBlinkitCatalog,
   extractBarcodeOcr,
@@ -189,6 +191,7 @@ export function BlinkitImportTab({ globalProducts, onNotify }: BlinkitImportTabP
 
   const [detailModalRowKey, setDetailModalRowKey] = useState<string | null>(null);
   const [barcodePreviewUrl, setBarcodePreviewUrl] = useState<string | null>(null);
+  const [scanRowIdx, setScanRowIdx] = useState<number | null>(null);
   const barcodeInputRefs = useRef<Array<HTMLInputElement | null>>([]);
 
   // Fast live index against global_products
@@ -2333,34 +2336,45 @@ export function BlinkitImportTab({ globalProducts, onNotify }: BlinkitImportTabP
                           )}
                         </td>
 
-                        <td className="py-2.5 px-3 min-w-[220px]">
-                          <input
-                            ref={(el) => {
-                              barcodeInputRefs.current[idx] = el;
-                            }}
-                            type="text"
-                            aria-label={`Barcode for ${row.name}`}
-                            value={row.barcode}
-                            onChange={(e) => updateReviewField(idx, 'barcode', e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                e.preventDefault();
-                                focusNextMissingBarcode(idx);
-                              }
-                            }}
-                            placeholder="Scan or enter EAN/UPC"
-                            className={`w-full h-8 px-2 text-xs font-mono bg-white border rounded outline-none ${
-                              isBarcodeScanned
-                                ? 'border-emerald-600 focus:ring-1 focus:ring-emerald-600'
-                                : isOcrDetected
-                                  ? 'border-blue-500 focus:ring-1 focus:ring-blue-500'
-                                  : isCollision
-                                    ? 'border-amber-500 focus:border-amber-600'
-                                    : resolved.barcode
-                                      ? 'border-slate-300 focus:border-emerald-700'
-                                      : 'border-amber-500 focus:border-emerald-700'
-                            }`}
-                          />
+                        <td className="py-2.5 px-3 min-w-[235px]">
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              ref={(el) => {
+                                barcodeInputRefs.current[idx] = el;
+                              }}
+                              type="text"
+                              aria-label={`Barcode for ${row.name}`}
+                              value={row.barcode}
+                              onChange={(e) => updateReviewField(idx, 'barcode', e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  focusNextMissingBarcode(idx);
+                                }
+                              }}
+                              placeholder="Scan or enter EAN/UPC"
+                              className={`w-full h-8 px-2 text-xs font-mono bg-white border rounded outline-none ${
+                                isBarcodeScanned
+                                  ? 'border-emerald-600 focus:ring-1 focus:ring-emerald-600'
+                                  : isOcrDetected
+                                    ? 'border-blue-500 focus:ring-1 focus:ring-blue-500'
+                                    : isCollision
+                                      ? 'border-amber-500 focus:border-amber-600'
+                                      : resolved.barcode
+                                        ? 'border-slate-300 focus:border-emerald-700'
+                                        : 'border-amber-500 focus:border-emerald-700'
+                              }`}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setScanRowIdx(idx)}
+                              aria-label={`Scan barcode with camera for ${row.name}`}
+                              title="Scan barcode with camera"
+                              className="h-8 w-8 shrink-0 inline-flex items-center justify-center rounded border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 transition-colors"
+                            >
+                              <Camera className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
 
                           <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
                             {isBarcodeScanned ? (
@@ -2672,6 +2686,30 @@ export function BlinkitImportTab({ globalProducts, onNotify }: BlinkitImportTabP
           </div>
         </div>
       )}
+
+      <CameraBarcodeScanner
+        open={scanRowIdx !== null}
+        mode="single"
+        title="Scan Row Barcode"
+        subtitle={
+          scanRowIdx !== null && reviewRows[scanRowIdx]
+            ? reviewRows[scanRowIdx].name
+            : 'Align barcode inside the frame'
+        }
+        onScan={(code) => {
+          if (scanRowIdx !== null) {
+            updateReviewField(scanRowIdx, 'barcode', code);
+            const nextIdx = scanRowIdx;
+            window.setTimeout(() => focusNextMissingBarcode(nextIdx), 180);
+          }
+          return {
+            status: 'ok',
+            title: `Scanned: ${code}`,
+            barcode: code,
+          };
+        }}
+        onClose={() => setScanRowIdx(null)}
+      />
     </div>
   );
 }

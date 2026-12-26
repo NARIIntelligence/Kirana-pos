@@ -26,6 +26,8 @@ import { YouTubeEmbedCard } from './YouTubeEmbedCard';
 interface ResellerLandingPageProps {
   onOpenResellerAuth: (mode: 'signin' | 'signup') => void;
   onBackToRetailer: () => void;
+  onOpenRetailerAuth?: (mode: 'signin' | 'signup') => void;
+  onOpenManufacturerPortal?: (mode: 'signin' | 'signup') => void;
   previewConfig?: ResellerCmsConfig;
   previewSubConfig?: SubscriptionConfig;
   isPreview?: boolean;
@@ -36,6 +38,8 @@ const BENEFIT_ICONS = [Wallet, Share2, TrendingUp, ShieldCheck];
 export function ResellerLandingPage({
   onOpenResellerAuth,
   onBackToRetailer,
+  onOpenRetailerAuth,
+  onOpenManufacturerPortal,
   previewConfig,
   previewSubConfig,
   isPreview = false,
@@ -96,7 +100,7 @@ export function ResellerLandingPage({
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
-              Retailer POS
+              Back to Main Home
             </button>
             <div className="hidden items-center gap-2 sm:flex">
               <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-600 text-sm font-bold text-white">
@@ -460,6 +464,55 @@ export function ResellerLandingPage({
           </button>
         </div>
       </section>
+
+      {/* Dark Slate Cross-Portal Footer */}
+      <footer className="bg-[#0F172A] text-slate-300 border-t border-slate-800">
+        <div className="mx-auto max-w-6xl px-4 py-10 sm:px-6 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
+          <div>
+            <div className="text-sm font-bold text-white">
+              QuickBill <span className="font-normal text-slate-400">· Partner Program</span>
+            </div>
+            <div className="mt-1 text-xs text-slate-400">
+              Earn {sub.resellerCommissionPercent}% recurring commission on verified retailer subscriptions.
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs font-medium">
+            {onOpenRetailerAuth && (
+              <button
+                type="button"
+                onClick={() => !isPreview && onOpenRetailerAuth('signin')}
+                className="text-slate-300 hover:text-white transition-colors whitespace-nowrap"
+              >
+                Retailer Login
+              </button>
+            )}
+            {onOpenManufacturerPortal && (
+              <button
+                type="button"
+                onClick={() => !isPreview && onOpenManufacturerPortal('signin')}
+                className="text-slate-300 hover:text-white transition-colors whitespace-nowrap"
+              >
+                Manufacturer Login
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => action('signin')}
+              className="text-emerald-400 hover:text-emerald-300 transition-colors whitespace-nowrap"
+            >
+              Partner Login
+            </button>
+            <button
+              type="button"
+              onClick={() => !isPreview && onBackToRetailer()}
+              className="text-slate-300 hover:text-white transition-colors whitespace-nowrap"
+            >
+              Back to Main Home
+            </button>
+          </div>
+        </div>
+      </footer>
     </div>
   );
 }

@@ -2,7 +2,7 @@
  * Pure brand & company ownership matcher enforced client-side, server-side,
  * and mirrored in firestore.rules.
  */
-import { normalizeMatchToken, stripCompanyLegalSuffix } from './companyExtractor';
+import { normalizeMatchToken, stripCompanyLegalSuffix, stripDiacritics } from './companyExtractor.ts';
 
 export interface ProductScopeFields {
   name?: string | null;
@@ -49,7 +49,7 @@ export function normalizeKeywordList(keywords?: string[] | null): string[] {
   for (const raw of keywords) {
     const clean = String(raw ?? '').replace(/\s+/g, ' ').trim();
     if (clean.length < 2) continue;
-    const key = clean.toLowerCase();
+    const key = stripDiacritics(clean).toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(clean.slice(0, 64));
@@ -142,7 +142,9 @@ const regexCache = new Map<string, RegExp>();
  * Multi-word phrases (e.g. "surf excel") match across flexible internal whitespace.
  */
 export function buildKeywordBoundaryRegex(keyword: string): RegExp | null {
-  const clean = String(keyword ?? '').replace(/\s+/g, ' ').trim();
+  const clean = stripDiacritics(String(keyword ?? ''))
+    .replace(/\s+/g, ' ')
+    .trim();
   if (clean.length < 2) return null;
   const cacheKey = clean.toLowerCase();
   const existing = regexCache.get(cacheKey);
@@ -164,17 +166,19 @@ function buildSearchableProductText(product: ProductScopeFields): string {
       attrValues.push(String(v));
     }
   }
-  return [
-    product.name ?? '',
-    product.productName ?? '',
-    product.brand ?? '',
-    product.companyName ?? '',
-    product.variantLabel ?? '',
-    ...attrValues,
-  ]
-    .map((s) => String(s).trim())
-    .filter(Boolean)
-    .join(' | ');
+  return stripDiacritics(
+    [
+      product.name ?? '',
+      product.productName ?? '',
+      product.brand ?? '',
+      product.companyName ?? '',
+      product.variantLabel ?? '',
+      ...attrValues,
+    ]
+      .map((s) => String(s).trim())
+      .filter(Boolean)
+      .join(' | '),
+  );
 }
 
 /**
@@ -270,10 +274,13 @@ export function resolveApprovedKeywordExact(
   requestedKeyword: string | null | undefined,
   profile: ManufacturerScopeProfile | null | undefined,
 ): string | null {
-  const target = String(requestedKeyword ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const target = stripDiacritics(String(requestedKeyword ?? ''))
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
   if (!target) return null;
   for (const kw of getEffectiveApprovedKeywords(profile)) {
-    if (kw.toLowerCase() === target) return kw;
+    if (stripDiacritics(kw).replace(/\s+/g, ' ').trim().toLowerCase() === target) return kw;
   }
   return null;
 }

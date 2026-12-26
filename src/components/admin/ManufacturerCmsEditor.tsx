@@ -30,6 +30,8 @@ import { ManufacturerLandingPage } from '../ManufacturerLandingPage';
 type SectionId =
   | 'hero'
   | 'capabilities'
+  | 'retailerOnboarding'
+  | 'salesDataFlow'
   | 'privacyFirewall'
   | 'analyticsShowcase'
   | 'howItWorks'
@@ -39,7 +41,9 @@ type SectionId =
 
 const SECTIONS: { id: SectionId; label: string }[] = [
   { id: 'hero', label: 'Hero Section' },
-  { id: 'capabilities', label: 'Capabilities Grid' },
+  { id: 'capabilities', label: 'Benefits Grid' },
+  { id: 'retailerOnboarding', label: 'Retailer Onboarding' },
+  { id: 'salesDataFlow', label: 'Sales Data Flow' },
   { id: 'privacyFirewall', label: 'Privacy Firewall' },
   { id: 'analyticsShowcase', label: 'Architecture Metrics' },
   { id: 'howItWorks', label: 'How It Works' },
@@ -432,6 +436,167 @@ export function ManufacturerCmsEditor({ adminEmail, onNotify }: ManufacturerCmsE
                 MANUFACTURER_CMS_LIMITS.MAX_CAPABILITIES,
                 'Capability',
                 (items) => setDraft((p) => ({ ...p, capabilities: { ...p.capabilities, items } })),
+              )}
+            </>
+          )}
+
+          {section === 'retailerOnboarding' && (
+            <>
+              <div className="flex justify-between items-center">
+                <h2 className="text-base font-semibold text-slate-900">Retailer Onboarding Flywheel</h2>
+                <label className="text-xs font-semibold flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={draft.retailerOnboarding.visible}
+                    onChange={(e) =>
+                      setDraft((p) => ({
+                        ...p,
+                        retailerOnboarding: { ...p.retailerOnboarding, visible: e.target.checked },
+                      }))
+                    }
+                  />
+                  Visible
+                </label>
+              </div>
+              <input
+                type="text"
+                placeholder="Section Badge"
+                value={draft.retailerOnboarding.badge}
+                onChange={(e) =>
+                  setDraft((p) => ({
+                    ...p,
+                    retailerOnboarding: { ...p.retailerOnboarding, badge: e.target.value },
+                  }))
+                }
+                className="w-full h-9 px-3 text-sm border border-slate-300 rounded-lg"
+              />
+              <input
+                type="text"
+                placeholder="Section Title"
+                value={draft.retailerOnboarding.title}
+                onChange={(e) =>
+                  setDraft((p) => ({
+                    ...p,
+                    retailerOnboarding: { ...p.retailerOnboarding, title: e.target.value },
+                  }))
+                }
+                className="w-full h-9 px-3 text-sm border border-slate-300 rounded-lg"
+              />
+              <textarea
+                rows={2}
+                placeholder="Section Subtitle"
+                value={draft.retailerOnboarding.subtitle}
+                onChange={(e) =>
+                  setDraft((p) => ({
+                    ...p,
+                    retailerOnboarding: { ...p.retailerOnboarding, subtitle: e.target.value },
+                  }))
+                }
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg resize-none"
+              />
+              {renderCardsEditor(
+                draft.retailerOnboarding.pillars,
+                MANUFACTURER_CMS_LIMITS.MAX_ONBOARDING_PILLARS,
+                'Pillar',
+                (pillars) =>
+                  setDraft((p) => ({
+                    ...p,
+                    retailerOnboarding: { ...p.retailerOnboarding, pillars },
+                  })),
+              )}
+            </>
+          )}
+
+          {section === 'salesDataFlow' && (
+            <>
+              <div className="flex justify-between items-center">
+                <h2 className="text-base font-semibold text-slate-900">Sales Data Flow Pipeline</h2>
+                <label className="text-xs font-semibold flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={draft.salesDataFlow.visible}
+                    onChange={(e) =>
+                      setDraft((p) => ({
+                        ...p,
+                        salesDataFlow: { ...p.salesDataFlow, visible: e.target.checked },
+                      }))
+                    }
+                  />
+                  Visible
+                </label>
+              </div>
+              <input
+                type="text"
+                placeholder="Section Badge"
+                value={draft.salesDataFlow.badge}
+                onChange={(e) =>
+                  setDraft((p) => ({
+                    ...p,
+                    salesDataFlow: { ...p.salesDataFlow, badge: e.target.value },
+                  }))
+                }
+                className="w-full h-9 px-3 text-sm border border-slate-300 rounded-lg"
+              />
+              <input
+                type="text"
+                placeholder="Section Title"
+                value={draft.salesDataFlow.title}
+                onChange={(e) =>
+                  setDraft((p) => ({
+                    ...p,
+                    salesDataFlow: { ...p.salesDataFlow, title: e.target.value },
+                  }))
+                }
+                className="w-full h-9 px-3 text-sm border border-slate-300 rounded-lg"
+              />
+              <textarea
+                rows={2}
+                placeholder="Section Subtitle"
+                value={draft.salesDataFlow.subtitle}
+                onChange={(e) =>
+                  setDraft((p) => ({
+                    ...p,
+                    salesDataFlow: { ...p.salesDataFlow, subtitle: e.target.value },
+                  }))
+                }
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg resize-none"
+              />
+              {renderCardsEditor(
+                draft.salesDataFlow.steps,
+                MANUFACTURER_CMS_LIMITS.MAX_DATA_FLOW_STEPS,
+                'Step',
+                (steps) =>
+                  setDraft((p) => ({
+                    ...p,
+                    salesDataFlow: { ...p.salesDataFlow, steps },
+                  })),
+              )}
+              <div className="pt-3 border-t border-slate-200 space-y-2">
+                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500">
+                  Privacy &amp; Trust Guarantee Callout Title
+                </label>
+                <input
+                  type="text"
+                  placeholder="Privacy & Trust Guarantee"
+                  value={draft.salesDataFlow.privacyTitle}
+                  onChange={(e) =>
+                    setDraft((p) => ({
+                      ...p,
+                      salesDataFlow: { ...p.salesDataFlow, privacyTitle: e.target.value },
+                    }))
+                  }
+                  className="w-full h-9 px-3 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+              {renderCardsEditor(
+                draft.salesDataFlow.privacyPoints,
+                MANUFACTURER_CMS_LIMITS.MAX_PRIVACY_POINTS,
+                'Guarantee',
+                (privacyPoints) =>
+                  setDraft((p) => ({
+                    ...p,
+                    salesDataFlow: { ...p.salesDataFlow, privacyPoints },
+                  })),
               )}
             </>
           )}

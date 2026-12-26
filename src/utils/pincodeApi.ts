@@ -3,7 +3,7 @@
  * India Pincode API (https://aniket-thapa.github.io/india-pincode-api).
  * Kept free of Firebase SDK imports so unit tests run directly under node:test.
  */
-import { getStateFromPincode, normalizePincode } from './indianGeo';
+import { getStateFromPincode, normalizePincode } from './indianGeo.ts';
 
 export const INDIA_PINCODE_API_BASE = 'https://aniket-thapa.github.io/india-pincode-api';
 export const PINCODE_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours

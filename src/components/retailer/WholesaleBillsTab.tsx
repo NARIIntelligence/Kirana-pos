@@ -1,17 +1,19 @@
-import React, { useMemo, useState } from 'react';
-import { Pencil, Plus, Search, Trash2, X } from 'lucide-react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
+import { Camera, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
+import { CameraBarcodeScanner, ScanFeedback } from '../CameraBarcodeScanner';
 import { parseReadableFirestoreError } from '../../lib/firestoreErrors';
 import {
   deleteWholesaleBillWithStockSync,
   saveWholesaleBillWithStockSync,
 } from '../../lib/firestoreOps';
-import { MergedProduct, WholesaleBill, WholesaleBillItem } from '../../types/models';
+import { MergedProduct, UserProfile, WholesaleBill, WholesaleBillItem } from '../../types/models';
 import { computeWholesaleTotal } from '../../utils/billing';
 import { formatINR, round2, todayISO } from '../../utils/format';
 import { sanitizeBarcode, searchMergedProducts } from '../../utils/inventory';
 
 interface WholesaleBillsTabProps {
   uid: string;
+  retailerMeta?: Pick<UserProfile, 'shopName' | 'shopCategory' | 'state' | 'city' | 'pincode'>;
   wholesaleBills: WholesaleBill[];
   mergedMap: Map<string, MergedProduct>;
   loading: boolean;
@@ -20,6 +22,7 @@ interface WholesaleBillsTabProps {
 
 export function WholesaleBillsTab({
   uid,
+  retailerMeta,
   wholesaleBills,
   mergedMap,
   loading,
@@ -33,6 +36,9 @@ export function WholesaleBillsTab({
   const [items, setItems] = useState<WholesaleBillItem[]>([]);
   const [pickerQuery, setPickerQuery] = useState('');
   const [saving, setSaving] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const itemsRef = useRef<WholesaleBillItem[]>([]);
+  itemsRef.current = items;
 
   const totalAmount = useMemo(() => computeWholesaleTotal(items), [items]);
 
@@ -102,6 +108,31 @@ export function WholesaleBillsTab({
     }
   };
 
+  const handleCameraScan = useCallback(
+    (code: string): ScanFeedback => {
+      const exact = mergedMap.get(code) || mergedMap.get(sanitizeBarcode(code));
+      if (!exact) {
+        onNotify('error', `Barcode "${code}" not found in inventory.`);
+        return {
+          status: 'not_found',
+          title: `Not found: ${code}`,
+          subtitle: 'Add to inventory before purchasing',
+          barcode: code,
+        };
+      }
+      const existing = itemsRef.current.find((row) => row.barcode === exact.barcode);
+      const nextQty = round2((existing?.qty ?? 0) + 1);
+      addItem(exact);
+      return {
+        status: 'ok',
+        title: `Added: ${exact.name}`,
+        subtitle: `Purchase qty ${nextQty}`,
+        barcode: exact.barcode,
+      };
+    },
+    [mergedMap, onNotify],
+  );
+
   const updateItemField = (barcode: string, field: 'qty' | 'unitCost', value: number) => {
     setItems((prev) =>
       prev.map((row) => {
@@ -143,6 +174,7 @@ export function WholesaleBillsTab({
         },
         editingBill,
         mergedMap,
+        retailerMeta,
       );
       setFormOpen(false);
       setEditingBill(null);
@@ -166,7 +198,7 @@ export function WholesaleBillsTab({
     if (!confirmed) return;
     setSaving(true);
     try {
-      await deleteWholesaleBillWithStockSync(uid, bill, mergedMap);
+      await deleteWholesaleBillWithStockSync(uid, bill, mergedMap, retailerMeta);
       onNotify('success', 'Wholesale bill deleted and stock reversed.');
     } catch (err) {
       onNotify('error', parseReadableFirestoreError(err));
@@ -258,17 +290,28 @@ export function WholesaleBillsTab({
             <label htmlFor="wb-picker" className="block text-xs font-medium text-slate-700 mb-1">
               Scan barcode or pick item from Global / Custom inventory
             </label>
-            <div className="relative">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                id="wb-picker"
-                type="text"
-                value={pickerQuery}
-                onChange={(e) => setPickerQuery(e.target.value)}
-                onKeyDown={handlePickerEnter}
-                placeholder="Scan barcode or search product name, then press Enter..."
-                className="w-full h-10 pl-9 pr-3 text-sm bg-slate-50 border border-slate-300 rounded-lg outline-none focus:bg-white focus:border-emerald-700"
-              />
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="wb-picker"
+                  type="text"
+                  value={pickerQuery}
+                  onChange={(e) => setPickerQuery(e.target.value)}
+                  onKeyDown={handlePickerEnter}
+                  placeholder="Scan barcode or search product name, then press Enter..."
+                  className="w-full h-10 pl-9 pr-3 text-sm bg-slate-50 border border-slate-300 rounded-lg outline-none focus:bg-white focus:border-emerald-700"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => setCameraOpen(true)}
+                aria-label="Scan barcode with camera"
+                className="h-10 px-3 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <Camera className="w-4 h-4" />
+                <span className="hidden sm:inline">Scan</span>
+              </button>
             </div>
             {pickerResults.length > 0 && (
               <div className="mt-2 border border-slate-200 rounded-lg divide-y divide-slate-100 bg-white overflow-hidden">
@@ -468,6 +511,15 @@ export function WholesaleBillsTab({
           </table>
         </div>
       </div>
+
+      <CameraBarcodeScanner
+        open={cameraOpen}
+        mode="continuous"
+        title="Wholesale Bill Scanner"
+        subtitle="Scan items continuously to add to this purchase bill"
+        onScan={handleCameraScan}
+        onClose={() => setCameraOpen(false)}
+      />
     </div>
   );
 }

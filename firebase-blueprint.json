@@ -695,8 +695,11 @@
         "unitsSold": { "type": "number" },
         "revenue": { "type": "number" },
         "mrpValue": { "type": "number" },
+        "priceDiscountValue": { "type": "number" },
         "billCount": { "type": "number" },
         "avgSellingPrice": { "type": "number" },
+        "minSellingPrice": { "type": "number" },
+        "maxSellingPrice": { "type": "number" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["dateKey", "monthKey", "retailerUid", "shopName", "shopCategory", "state", "city", "pincode", "barcode", "productName", "brand", "companyName", "category", "subCategory", "unit", "mrp", "unitsSold", "revenue", "mrpValue", "billCount", "avgSellingPrice", "updatedAt"]
@@ -712,6 +715,52 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["name", "pincodes", "createdAt", "updatedAt"]
+    },
+    "MarketStockCurrent": {
+      "title": "MarketStockCurrent",
+      "description": "Live retailer stock-on-hand and listed selling price snapshot per global catalog barcode for manufacturer intelligence.",
+      "type": "object",
+      "properties": {
+        "retailerUid": { "type": "string", "maxLength": 128 },
+        "shopName": { "type": "string", "maxLength": 120 },
+        "shopCategory": { "type": "string", "maxLength": 60 },
+        "state": { "type": "string", "maxLength": 80 },
+        "city": { "type": "string", "maxLength": 80 },
+        "pincode": { "type": "string", "maxLength": 12 },
+        "barcode": { "type": "string", "maxLength": 64 },
+        "productName": { "type": "string", "maxLength": 160 },
+        "brand": { "type": "string", "maxLength": 100 },
+        "companyName": { "type": "string", "maxLength": 160 },
+        "category": { "type": "string", "maxLength": 100 },
+        "subCategory": { "type": "string", "maxLength": 120 },
+        "unit": { "type": "string", "maxLength": 32 },
+        "mrp": { "type": "number" },
+        "sellingPrice": { "type": "number" },
+        "stockQty": { "type": "number" },
+        "lowStockThreshold": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["retailerUid", "shopName", "shopCategory", "state", "city", "pincode", "barcode", "productName", "brand", "companyName", "category", "subCategory", "unit", "mrp", "stockQty", "lowStockThreshold", "updatedAt"]
+    },
+    "ManufacturerAiMemoryEntry": {
+      "title": "ManufacturerAiMemoryEntry",
+      "description": "Server-only continuous learning memory entry scoped strictly to an individual manufacturer UID.",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "enum": ["auto_signal", "generated_insight", "user_note", "feedback_correction"] },
+        "title": { "type": "string", "maxLength": 120 },
+        "summary": { "type": "string", "maxLength": 500 },
+        "tags": { "type": "array" },
+        "geoScope": { "type": "string", "maxLength": 80 },
+        "keyword": { "type": "string", "maxLength": 80 },
+        "confidence": { "type": "string", "enum": ["verified_data", "user_provided"] },
+        "pinned": { "type": "boolean" },
+        "rating": { "type": "string", "enum": ["up", "down"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "lastUsedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["type", "title", "summary", "tags", "confidence", "createdAt", "updatedAt", "lastUsedAt"]
     }
   },
   "firestore": {
@@ -766,6 +815,14 @@
     "/market_sales_daily/{docId}": {
       "schema": { "$ref": "#/entities/MarketSalesDaily" },
       "description": "Daily sell-out telemetry rollup writable by owning retailer and readable directly only by super_admin (manufacturers query via server k-anonymity API)."
+    },
+    "/market_stock_current/{docId}": {
+      "schema": { "$ref": "#/entities/MarketStockCurrent" },
+      "description": "Live retailer stock-on-hand rollup writable by owning retailer and readable directly only by super_admin (manufacturers query via server approved-keyword API)."
+    },
+    "/manufacturer_ai_memory/{uid}/entries/{entryId}": {
+      "schema": { "$ref": "#/entities/ManufacturerAiMemoryEntry" },
+      "description": "Private server-only AI memory entries strictly isolated per manufacturer UID (client read/write denied)."
     }
   }
 }

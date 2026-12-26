@@ -44,8 +44,9 @@ import { PincodeCluster, UserProfile } from '../../types/models';
 import { formatINR } from '../../utils/format';
 import { INDIAN_STATES, normalizePincode, parsePincodeList } from '../../utils/indianGeo';
 import { getEffectiveApprovedKeywords } from '../../utils/manufacturerScope';
+import { exportSingleSheetXlsx } from '../../utils/manufacturerExcelExport';
+import { safeTimestampToMillis } from '../../utils/timestamp';
 import {
-  buildSafeIntelligenceCsv,
   type DistrictFilterSelection,
   type IntelligenceDateRange,
   type IntelligenceGeoLevel,
@@ -84,8 +85,10 @@ interface MarketIntelligenceTabProps {
   profile: UserProfile;
   mode: IntelligenceViewMode;
   refreshSignal?: number;
+  initialFilters?: ActiveIntelligenceFiltersContext;
   externalFilterPatch?: { version: number; patch: SuggestedFiltersPatch } | null;
   onSwitchMode: (mode: IntelligenceViewMode) => void;
+  onOpenDomain?: (domain: 'pricing' | 'stock' | 'catalog' | 'peers') => void;
   onFiltersChange: (filters: ActiveIntelligenceFiltersContext) => void;
   onOpenAiAnalyst: () => void;
   onNotify: (kind: 'success' | 'error' | 'info', text: string) => void;
@@ -126,6 +129,16 @@ function fmtGrowth(v: number | null | undefined): { text: string; cls: string } 
   return { text: '0.0% vs prior', cls: 'text-slate-500' };
 }
 
+function fmtSafeDate(value: unknown): string {
+  const ms = safeTimestampToMillis(value);
+  if (!ms) return '—';
+  return new Date(ms).toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
 function SortIcon({ active, dir }: { active: boolean; dir: 'asc' | 'desc' }) {
   if (!active) return <ArrowUpDown className="w-3 h-3 text-slate-400" />;
   return dir === 'asc' ? (
@@ -139,23 +152,33 @@ export function MarketIntelligenceTab({
   profile,
   mode,
   refreshSignal = 0,
+  initialFilters,
   externalFilterPatch,
   onSwitchMode,
+  onOpenDomain,
   onFiltersChange,
   onOpenAiAnalyst,
   onNotify,
 }: MarketIntelligenceTabProps) {
-  const [dateRange, setDateRange] = useState<IntelligenceDateRange>('30d');
-  const [startDate, setStartDate] = useState('');
-  const [endDate, setEndDate] = useState('');
-  const [selectedStates, setSelectedStates] = useState<string[]>([]);
-  const [selectedCities, setSelectedCities] = useState<string[]>([]);
-  const [selectedDistricts, setSelectedDistricts] = useState<DistrictFilterSelection[]>([]);
+  const [dateRange, setDateRange] = useState<IntelligenceDateRange>(
+    initialFilters?.dateRange || '30d',
+  );
+  const [startDate, setStartDate] = useState(initialFilters?.startDate || '');
+  const [endDate, setEndDate] = useState(initialFilters?.endDate || '');
+  const [selectedStates, setSelectedStates] = useState<string[]>(initialFilters?.states || []);
+  const [selectedCities, setSelectedCities] = useState<string[]>(initialFilters?.cities || []);
+  const [selectedDistricts, setSelectedDistricts] = useState<DistrictFilterSelection[]>(
+    initialFilters?.districts || [],
+  );
   const [pincodeDraft, setPincodeDraft] = useState('');
-  const [selectedPincodes, setSelectedPincodes] = useState<string[]>([]);
-  const [brandFilter, setBrandFilter] = useState('');
-  const [categoryFilter, setCategoryFilter] = useState('');
-  const [approvedKeywordFilter, setApprovedKeywordFilter] = useState('');
+  const [selectedPincodes, setSelectedPincodes] = useState<string[]>(
+    initialFilters?.pincodes || [],
+  );
+  const [brandFilter, setBrandFilter] = useState(initialFilters?.brand || '');
+  const [categoryFilter, setCategoryFilter] = useState(initialFilters?.category || '');
+  const [approvedKeywordFilter, setApprovedKeywordFilter] = useState(
+    initialFilters?.approvedKeyword || '',
+  );
 
   // India Pincode API state (cascading State -> District -> Pincode/Locality)
   const [apiStates, setApiStates] = useState<IndiaStateItem[]>([]);
@@ -502,64 +525,68 @@ export function MarketIntelligenceTab({
     return unsub;
   }, [profile.uid]);
 
-  const fetchIntelligence = useCallback(async () => {
-    if (dateRange === 'custom' && (!startDate || !endDate)) return;
-    setLoading(true);
-    setErrorMsg('');
-    try {
-      const user = auth.currentUser;
-      if (!user) throw new Error('Session expired. Please sign in again.');
-      const token = await user.getIdToken();
+  const fetchIntelligence = useCallback(
+    async (forceRefresh = false) => {
+      if (dateRange === 'custom' && (!startDate || !endDate)) return;
+      setLoading(true);
+      setErrorMsg('');
+      try {
+        const user = auth.currentUser;
+        if (!user) throw new Error('Session expired. Please sign in again.');
+        const token = await user.getIdToken();
 
-      const resp = await fetch('/api/manufacturer/intelligence/query', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          dateRange,
-          startDate: dateRange === 'custom' ? startDate : undefined,
-          endDate: dateRange === 'custom' ? endDate : undefined,
-          geoLevel,
-          states: selectedStates,
-          cities: selectedCities,
-          districts: selectedDistricts,
-          pincodes: selectedPincodes,
-          brand: brandFilter || undefined,
-          category: categoryFilter || undefined,
-          approvedKeyword: approvedKeywordFilter || undefined,
-        }),
-      });
+        const resp = await fetch('/api/manufacturer/intelligence/query', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            dateRange,
+            startDate: dateRange === 'custom' ? startDate : undefined,
+            endDate: dateRange === 'custom' ? endDate : undefined,
+            geoLevel,
+            states: selectedStates,
+            cities: selectedCities,
+            districts: selectedDistricts,
+            pincodes: selectedPincodes,
+            brand: brandFilter || undefined,
+            category: categoryFilter || undefined,
+            approvedKeyword: approvedKeywordFilter || undefined,
+            forceRefresh,
+          }),
+        });
 
-      const payload = (await resp.json().catch(() => ({}))) as MarketIntelligenceResponse & {
-        error?: string;
-      };
-      if (!resp.ok) {
-        throw new Error(payload.error || `Failed to load analytics (${resp.status}).`);
+        const payload = (await resp.json().catch(() => ({}))) as MarketIntelligenceResponse & {
+          error?: string;
+        };
+        if (!resp.ok) {
+          throw new Error(payload.error || `Failed to load analytics (${resp.status}).`);
+        }
+        setData(payload);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Unable to fetch market intelligence.');
+      } finally {
+        setLoading(false);
       }
-      setData(payload);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to fetch market intelligence.');
-    } finally {
-      setLoading(false);
-    }
-  }, [
-    approvedKeywordFilter,
-    brandFilter,
-    categoryFilter,
-    dateRange,
-    endDate,
-    geoLevel,
-    selectedCities,
-    selectedDistricts,
-    selectedPincodes,
-    selectedStates,
-    startDate,
-  ]);
+    },
+    [
+      approvedKeywordFilter,
+      brandFilter,
+      categoryFilter,
+      dateRange,
+      endDate,
+      geoLevel,
+      selectedCities,
+      selectedDistricts,
+      selectedPincodes,
+      selectedStates,
+      startDate,
+    ],
+  );
 
   useEffect(() => {
-    void fetchIntelligence();
+    void fetchIntelligence(refreshSignal > 0);
   }, [fetchIntelligence, refreshSignal]);
 
   const openSkuDrilldown = async (target: DrawerTarget) => {
@@ -753,41 +780,61 @@ export function MarketIntelligenceTab({
     }
   };
 
-  const handleExportCsv = () => {
+  const handleExportXlsx = () => {
     if (!data) return;
-    const csv = buildSafeIntelligenceCsv(data);
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `market_intelligence_${data.scope.startDate}_${data.scope.endDate}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    exportSingleSheetXlsx(
+      'Sales_By_Retailer',
+      [
+        'Retailer Name',
+        'Store Category',
+        'Locality',
+        'District / City',
+        'State',
+        'Pincode',
+        'Own SKUs Carried',
+        'Units Sold',
+        'Own Revenue (INR)',
+        'Avg Price vs MRP (%)',
+        'Below MRP Flag',
+        'Last Sale Date',
+        'Top Own Brand',
+      ],
+      data.retailerBreakdown.map((r) => [
+        r.shopName,
+        r.shopCategory || 'Kirana / General',
+        r.locality || '',
+        r.district || r.city || '',
+        r.state || '',
+        r.pincode || '',
+        r.ownSkusCarried,
+        r.ownUnitsSold,
+        r.ownRevenue,
+        r.avgPriceVsMrpPct,
+        r.belowMrpFlag ? 'Yes' : 'No',
+        r.lastSaleDate || '',
+        r.topOwnBrand || '',
+      ]),
+      `market_intelligence_${data.scope.startDate}_${data.scope.endDate}.xlsx`,
+    );
+    onNotify('success', 'Exported Sales Intelligence workbook (.xlsx).');
   };
 
-  const handleExportUncoveredCsv = () => {
+  const handleExportUncoveredXlsx = () => {
     const rows = data?.districtCoverage?.uncoveredPincodes || [];
     if (rows.length === 0) return;
-    const esc = (v: string) => (/[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
-    const lines = [
-      'Pincode,Locality / Post Office,District,State,Category Activity',
-      ...rows.map((r) =>
-        [
-          esc(r.pincode),
-          esc(r.locality),
-          esc(r.district),
-          esc(r.state),
-          r.hasCategoryStores ? 'Active Category Demand' : 'Untapped Area',
-        ].join(','),
-      ),
-    ];
-    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `uncovered_pincodes_${data?.scope.startDate || 'export'}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    exportSingleSheetXlsx(
+      'Uncovered_Pincodes',
+      ['Pincode', 'Locality / Post Office', 'District', 'State', 'Category Activity'],
+      rows.map((r) => [
+        r.pincode,
+        r.locality,
+        r.district,
+        r.state,
+        r.hasCategoryStores ? 'Active Category Demand' : 'Untapped Area',
+      ]),
+      `uncovered_pincodes_${data?.scope.startDate || 'export'}.xlsx`,
+    );
+    onNotify('success', 'Exported Uncovered District Pincodes (.xlsx).');
   };
 
   const shareChartData = useMemo(() => {
@@ -1246,12 +1293,12 @@ export function MarketIntelligenceTab({
             </button>
             <button
               type="button"
-              onClick={handleExportCsv}
+              onClick={handleExportXlsx}
               disabled={!data}
-              className="h-7 px-2.5 text-[11px] font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md inline-flex items-center gap-1 disabled:opacity-50"
+              className="h-7 px-2.5 text-[11px] font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md inline-flex items-center gap-1 disabled:opacity-50 whitespace-nowrap"
             >
               <Download className="w-3 h-3" />
-              CSV
+              Excel (.xlsx)
             </button>
             <button
               type="button"
@@ -1712,12 +1759,12 @@ export function MarketIntelligenceTab({
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={handleExportUncoveredCsv}
+                onClick={handleExportUncoveredXlsx}
                 disabled={data.districtCoverage.uncoveredPincodes.length === 0}
-                className="h-8 px-2.5 text-[11px] font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md inline-flex items-center gap-1 disabled:opacity-50"
+                className="h-8 px-2.5 text-[11px] font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md inline-flex items-center gap-1 disabled:opacity-50 whitespace-nowrap"
               >
                 <Download className="w-3 h-3" />
-                Export Uncovered CSV
+                Export Uncovered Excel
               </button>
               <button
                 type="button"
@@ -1919,6 +1966,137 @@ export function MarketIntelligenceTab({
                 </ResponsiveContainer>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Command Universe Cross-Domain Action Pulse */}
+      {mode === 'overview' && data && (
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col justify-between gap-3">
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  Pricing &amp; MRP Alerts
+                </span>
+                <span className="text-xs font-mono font-bold text-slate-900">
+                  {fmtPct(summary?.priceRealizationPct)} realization
+                </span>
+              </div>
+              <div className="mt-2 space-y-1.5 text-xs">
+                {data.skuLeaderboard.filter((s) => s.priceAlert !== 'normal').length === 0 ? (
+                  <p className="text-slate-500">
+                    All tracked billed SKUs are compliant near MRP. Open Pricing &amp; MRP for listed shelf prices.
+                  </p>
+                ) : (
+                  data.skuLeaderboard
+                    .filter((s) => s.priceAlert !== 'normal')
+                    .slice(0, 3)
+                    .map((s) => (
+                      <div key={s.barcode} className="flex items-center justify-between gap-2">
+                        <span className="truncate font-medium text-slate-800">{s.productName}</span>
+                        <span
+                          className={`font-mono shrink-0 ${
+                            s.priceAlert === 'above_mrp' ? 'text-amber-700' : 'text-rose-700'
+                          }`}
+                        >
+                          {formatINR(s.avgSellingPrice)} vs {formatINR(s.mrp)}
+                        </span>
+                      </div>
+                    ))
+                )}
+              </div>
+            </div>
+            {onOpenDomain && (
+              <button
+                type="button"
+                onClick={() => onOpenDomain('pricing')}
+                className="text-left text-[11px] font-semibold text-indigo-700 hover:underline inline-flex items-center gap-1"
+              >
+                Open Pricing &amp; MRP Compliance
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col justify-between gap-3">
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  Shelf Stock &amp; OOS Pulse
+                </span>
+                <span className="text-xs font-mono font-bold text-slate-900">
+                  {data.stockSummary ? `${data.stockSummary.inStockRatePct.toFixed(1)}% in-stock` : 'Live sync'}
+                </span>
+              </div>
+              {data.stockSummary ? (
+                <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
+                  <div className="p-2 rounded-lg bg-slate-50 border border-slate-200">
+                    <div className="text-[10px] text-slate-500">Units / Selling Val</div>
+                    <div className="font-mono font-bold text-slate-900 tabular-nums">
+                      {data.stockSummary.totalStockUnits.toLocaleString('en-IN')} ·{' '}
+                      {formatINR(data.stockSummary.totalStockSellingValue)}
+                    </div>
+                  </div>
+                  <div className="p-2 rounded-lg bg-slate-50 border border-slate-200">
+                    <div className="text-[10px] text-slate-500">Low / OOS Alerts</div>
+                    <div className="font-mono font-bold text-rose-700 tabular-nums">
+                      {data.stockSummary.lowStockSkuCount} Low · {data.stockSummary.outOfStockSkuCount} OOS
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <p className="mt-2 text-xs text-slate-500">
+                  Monitor live retailer shelf units, listed value, and Days of Inventory across stores.
+                </p>
+              )}
+            </div>
+            {onOpenDomain && (
+              <button
+                type="button"
+                onClick={() => onOpenDomain('stock')}
+                className="text-left text-[11px] font-semibold text-indigo-700 hover:underline inline-flex items-center gap-1"
+              >
+                Open Stock &amp; OOS Monitor
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col justify-between gap-3">
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  Catalog &amp; Territory Gaps
+                </span>
+                <span className="text-xs font-mono font-bold text-emerald-700">
+                  {summary?.whiteSpaceCount ?? 0} white-space
+                </span>
+              </div>
+              <p className="mt-2 text-xs text-slate-600 leading-relaxed">
+                Audit SKU adoption, dormant products with zero 30D movement, official district pincode gaps, and non-sales peer positioning.
+              </p>
+            </div>
+            {onOpenDomain && (
+              <div className="flex items-center gap-4">
+                <button
+                  type="button"
+                  onClick={() => onOpenDomain('catalog')}
+                  className="text-[11px] font-semibold text-indigo-700 hover:underline inline-flex items-center gap-1"
+                >
+                  Catalog Adoption
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenDomain('peers')}
+                  className="text-[11px] font-semibold text-indigo-700 hover:underline inline-flex items-center gap-1"
+                >
+                  Peers &amp; Territories
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -2323,7 +2501,7 @@ export function MarketIntelligenceTab({
                               <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
                             </div>
                             <div className="text-[11px] text-slate-500">
-                              {r.shopCategory || 'Retailer'} · Last sale {r.lastSaleDate}
+                              {r.shopCategory || 'Retailer'} · Last sale {fmtSafeDate(r.lastSaleDate)}
                             </div>
                           </td>
                           <td className="py-2.5 px-3 text-slate-600">
@@ -2641,7 +2819,7 @@ export function MarketIntelligenceTab({
                                     {row.matchedKeyword}
                                   </span>
                                 )}
-                                <span>· {row.lastSaleDate}</span>
+                                <span>· {fmtSafeDate(row.lastSaleDate)}</span>
                               </div>
                             </td>
                             <td className="py-2.5 px-2 text-right tabular-nums">

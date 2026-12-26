@@ -1,17 +1,25 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bot,
+  Brain,
   ChevronDown,
   Download,
   Filter,
+  Loader2,
+  Pin,
+  Plus,
+  RefreshCw,
   Send,
   ShieldCheck,
   Sparkles,
+  ThumbsDown,
+  ThumbsUp,
   Trash2,
   X,
 } from 'lucide-react';
 import { auth } from '../../lib/firebase';
 import { UserProfile } from '../../types/models';
+import type { AiMemoryEntry } from '../../utils/aiMemory';
 import type {
   DistrictFilterSelection,
   IntelligenceDateRange,
@@ -52,6 +60,10 @@ interface ChatMessage {
   suggestedFilters?: SuggestedFiltersPatch;
   followUpQuestions?: string[];
   audit?: AiAuditTrail;
+  savedInsightId?: string | null;
+  memoryUsedCount?: number;
+  rating?: 'up' | 'down';
+  pinned?: boolean;
   error?: boolean;
 }
 
@@ -79,10 +91,13 @@ interface ManufacturerAiAnalystProps {
 }
 
 const PROMPT_CHIPS = [
+  'Which retailers are selling my products below or above MRP?',
+  'Which areas, pincodes, or stores are out of stock or low on my SKUs?',
+  'Compare my assortment, pack-size MRP tiers, and availability vs peer companies.',
+  'What changed since my previous learned insights across sales and stock?',
   'Which SKUs are driving my sales velocity vs last period?',
   'Show my top white-space store opportunities by pincode.',
   'Which approved-keyword catalog SKUs are dormant with zero sales?',
-  'Flag any retailers selling my SKUs heavily below MRP.',
 ];
 
 function exportAiTableCsv(table: AiDataTable) {
@@ -112,11 +127,172 @@ export function ManufacturerAiAnalyst({
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [expandedAudits, setExpandedAudits] = useState<Record<string, boolean>>({});
+  const [memoryOpen, setMemoryOpen] = useState(false);
+  const [memoryEntries, setMemoryEntries] = useState<AiMemoryEntry[]>([]);
+  const [memoryCount, setMemoryCount] = useState(0);
+  const [memoryLoading, setMemoryLoading] = useState(false);
+  const [memorySyncing, setMemorySyncing] = useState(false);
+  const [noteTitle, setNoteTitle] = useState('');
+  const [noteSummary, setNoteSummary] = useState('');
+  const [savingNote, setSavingNote] = useState(false);
+  const [memoryError, setMemoryError] = useState('');
   const endRef = useRef<HTMLDivElement>(null);
+
+  const getToken = useCallback(async () => {
+    try {
+      return (await auth.currentUser?.getIdToken()) || null;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const loadMemory = useCallback(async () => {
+    setMemoryLoading(true);
+    setMemoryError('');
+    try {
+      const token = await getToken();
+      if (!token) return;
+      const resp = await fetch('/api/manufacturer/ai-memory', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!resp.ok) return;
+      const json = (await resp.json()) as { entries?: AiMemoryEntry[]; count?: number };
+      setMemoryEntries(Array.isArray(json.entries) ? json.entries : []);
+      setMemoryCount(typeof json.count === 'number' ? json.count : (json.entries?.length || 0));
+    } catch {
+      // Keep UI quiet on background load failure
+    } finally {
+      setMemoryLoading(false);
+    }
+  }, [getToken]);
+
+  useEffect(() => {
+    if (open) {
+      void loadMemory();
+    }
+  }, [open, loadMemory]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, sending]);
+
+  const handleSyncMemory = async () => {
+    setMemorySyncing(true);
+    setMemoryError('');
+    try {
+      const token = await getToken();
+      if (!token) throw new Error('Session expired.');
+      const resp = await fetch('/api/manufacturer/ai-memory/refresh', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const json = (await resp.json().catch(() => ({}))) as {
+        entries?: AiMemoryEntry[];
+        count?: number;
+        error?: string;
+      };
+      if (!resp.ok) throw new Error(json.error || 'Sync failed.');
+      setMemoryEntries(Array.isArray(json.entries) ? json.entries : []);
+      setMemoryCount(typeof json.count === 'number' ? json.count : 0);
+    } catch (err) {
+      setMemoryError(err instanceof Error ? err.message : 'Unable to sync AI memory.');
+    } finally {
+      setMemorySyncing(false);
+    }
+  };
+
+  const handleAddNote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!noteTitle.trim() || !noteSummary.trim()) return;
+    setSavingNote(true);
+    setMemoryError('');
+    try {
+      const token = await getToken();
+      if (!token) throw new Error('Session expired.');
+      const resp = await fetch('/api/manufacturer/ai-memory/notes', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          title: noteTitle.trim(),
+          summary: noteSummary.trim(),
+          pinned: true,
+        }),
+      });
+      const json = (await resp.json().catch(() => ({}))) as { entry?: AiMemoryEntry; error?: string };
+      if (!resp.ok || !json.entry) throw new Error(json.error || 'Failed to save note.');
+      setMemoryEntries((prev) => [json.entry!, ...prev]);
+      setMemoryCount((c) => c + 1);
+      setNoteTitle('');
+      setNoteSummary('');
+    } catch (err) {
+      setMemoryError(err instanceof Error ? err.message : 'Unable to save note.');
+    } finally {
+      setSavingNote(false);
+    }
+  };
+
+  const handleDeleteMemory = async (entryId: string) => {
+    try {
+      const token = await getToken();
+      if (!token) return;
+      const resp = await fetch(`/api/manufacturer/ai-memory/notes/${encodeURIComponent(entryId)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!resp.ok) return;
+      setMemoryEntries((prev) => prev.filter((e) => e.id !== entryId));
+      setMemoryCount((c) => Math.max(0, c - 1));
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleMessageFeedback = async (
+    msg: ChatMessage,
+    action: { rating?: 'up' | 'down'; pin?: boolean },
+  ) => {
+    try {
+      const token = await getToken();
+      if (!token) return;
+      const nextRating = action.rating ?? msg.rating;
+      const nextPin = action.pin !== undefined ? action.pin : msg.pinned;
+      const resp = await fetch('/api/manufacturer/ai-memory/feedback', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          entryId: msg.savedInsightId || undefined,
+          rating: nextRating,
+          pin: nextPin,
+          title: msg.text.replace(/\*\*|__|#+\s*/g, '').slice(0, 72),
+          summary: msg.text.replace(/\*\*|__|#+\s*/g, '').slice(0, 320),
+        }),
+      });
+      const json = (await resp.json().catch(() => ({}))) as { entryId?: string };
+      if (resp.ok) {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === msg.id
+              ? {
+                  ...m,
+                  savedInsightId: json.entryId || m.savedInsightId,
+                  rating: nextRating,
+                  pinned: nextPin,
+                }
+              : m,
+          ),
+        );
+        void loadMemory();
+      }
+    } catch {
+      // ignore
+    }
+  };
 
   if (!open) return null;
 
@@ -183,11 +359,18 @@ export function ManufacturerAiAnalyst({
         suggestedFilters?: SuggestedFiltersPatch;
         followUpQuestions?: string[];
         audit?: AiAuditTrail;
+        memoryCount?: number;
+        memoryUsedCount?: number;
+        savedInsightId?: string | null;
         error?: string;
       };
 
       if (!resp.ok) {
         throw new Error(payload.error || `Request failed (${resp.status}).`);
+      }
+
+      if (typeof payload.memoryCount === 'number') {
+        setMemoryCount(payload.memoryCount);
       }
 
       setMessages((prev) => [
@@ -201,6 +384,8 @@ export function ManufacturerAiAnalyst({
           suggestedFilters: payload.suggestedFilters,
           followUpQuestions: Array.isArray(payload.followUpQuestions) ? payload.followUpQuestions : [],
           audit: payload.audit,
+          savedInsightId: payload.savedInsightId,
+          memoryUsedCount: payload.memoryUsedCount,
         },
       ]);
     } catch (err) {
@@ -273,15 +458,145 @@ export function ManufacturerAiAnalyst({
         </div>
       </div>
 
-      {/* Firewall Bar */}
-      <div className="px-3.5 py-2 bg-emerald-50 border-b border-emerald-200/70 flex items-center gap-2 text-[10px] text-emerald-950 shrink-0">
-        <ShieldCheck className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-        <span className="truncate font-medium">
-          Zero-Exposure Firewall · Queries only your approved SKUs &amp; k-anonymized totals.
-        </span>
+      {/* Firewall + Memory Bar */}
+      <div className="px-3 py-2 bg-emerald-50 border-b border-emerald-200/70 flex items-center justify-between gap-2 text-[10px] text-emerald-950 shrink-0">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <ShieldCheck className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+          <span className="truncate font-medium">Zero-Exposure Firewall · Non-sales peer signals</span>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            const next = !memoryOpen;
+            setMemoryOpen(next);
+            if (next) void loadMemory();
+          }}
+          className={`px-2 py-0.5 rounded-md border font-semibold inline-flex items-center gap-1 shrink-0 transition-colors ${
+            memoryOpen
+              ? 'bg-indigo-700 text-white border-indigo-700'
+              : 'bg-white text-indigo-800 border-indigo-200 hover:bg-indigo-50'
+          }`}
+        >
+          <Brain className="w-3 h-3" />
+          AI Memory ({memoryCount})
+        </button>
       </div>
 
-      {/* Message List */}
+      {/* Learned Knowledge Drawer */}
+      {memoryOpen ? (
+        <div className="flex-1 overflow-y-auto p-3.5 space-y-3 bg-slate-50">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-bold text-slate-900">Learned Knowledge Base</div>
+              <div className="text-[10px] text-slate-500">
+                Scoped privately to your account · Injected automatically on every chat.
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleSyncMemory()}
+              disabled={memorySyncing}
+              className="h-7 px-2.5 text-[10px] font-semibold bg-indigo-700 hover:bg-indigo-800 text-white rounded-md inline-flex items-center gap-1 disabled:opacity-60 shrink-0"
+            >
+              <RefreshCw className={`w-3 h-3 ${memorySyncing ? 'animate-spin' : ''}`} />
+              Sync Latest
+            </button>
+          </div>
+
+          {memoryError && (
+            <div className="p-2 rounded-lg bg-rose-50 border border-rose-200 text-[10px] text-rose-800">
+              {memoryError}
+            </div>
+          )}
+
+          {/* Add Custom Business Note */}
+          <form onSubmit={handleAddNote} className="bg-white border border-slate-200 rounded-xl p-2.5 space-y-2">
+            <div className="text-[10px] font-bold text-slate-700 flex items-center gap-1">
+              <Plus className="w-3 h-3 text-indigo-600" />
+              Teach AI a Note (e.g. promo, distributor delay, launch)
+            </div>
+            <input
+              type="text"
+              value={noteTitle}
+              onChange={(e) => setNoteTitle(e.target.value)}
+              placeholder="Short title"
+              maxLength={100}
+              className="w-full h-8 px-2.5 text-[11px] bg-slate-50 border border-slate-300 rounded-md outline-none focus:border-indigo-700"
+            />
+            <textarea
+              value={noteSummary}
+              onChange={(e) => setNoteSummary(e.target.value)}
+              placeholder="Details to remember in future answers..."
+              rows={2}
+              maxLength={450}
+              className="w-full p-2 text-[11px] bg-slate-50 border border-slate-300 rounded-md outline-none focus:border-indigo-700 resize-none"
+            />
+            <button
+              type="submit"
+              disabled={savingNote || !noteTitle.trim() || !noteSummary.trim()}
+              className="h-7 px-3 text-[10px] font-semibold bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white rounded-md"
+            >
+              {savingNote ? 'Saving...' : 'Save Note'}
+            </button>
+          </form>
+
+          {memoryLoading ? (
+            <div className="py-8 flex items-center justify-center gap-2 text-xs text-slate-500">
+              <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
+              Loading memory...
+            </div>
+          ) : memoryEntries.length === 0 ? (
+            <div className="py-6 text-center text-[11px] text-slate-500 bg-white border border-slate-200 rounded-xl">
+              No learned insights yet. Click &ldquo;Sync Latest&rdquo; or ask a question to begin building
+              memory.
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {memoryEntries.map((entry) => (
+                <div
+                  key={entry.id}
+                  className="bg-white border border-slate-200 rounded-lg p-2.5 space-y-1"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-bold text-slate-900 truncate">{entry.title}</div>
+                      <div className="flex flex-wrap items-center gap-1 mt-0.5 text-[9px] font-semibold">
+                        <span
+                          className={`px-1.5 py-0.5 rounded ${
+                            entry.confidence === 'user_provided'
+                              ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                              : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          }`}
+                        >
+                          {entry.confidence === 'user_provided' ? 'User Note' : 'Verified Data'}
+                        </span>
+                        {entry.pinned && (
+                          <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
+                            Pinned
+                          </span>
+                        )}
+                        {entry.geoScope && (
+                          <span className="text-slate-400">{entry.geoScope}</span>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteMemory(entry.id)}
+                      aria-label="Delete memory entry"
+                      className="p-1 text-slate-400 hover:text-rose-600 rounded"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </div>
+                  <p className="text-[10px] text-slate-600 leading-relaxed">{entry.summary}</p>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : (
+      /* Message List */
       <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5 bg-slate-50/70">
         {messages.length === 0 ? (
           <div className="space-y-3.5 pt-1">
@@ -424,9 +739,9 @@ export function ManufacturerAiAnalyst({
                         </button>
                       )}
 
-                      {/* Collapsible Data Audit Pill */}
-                      {msg.audit && (
-                        <div className="pt-2 border-t border-slate-100">
+                      {/* Feedback + Pin + Collapsible Data Audit Pill */}
+                      <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                        {msg.audit ? (
                           <button
                             type="button"
                             onClick={() =>
@@ -437,34 +752,75 @@ export function ManufacturerAiAnalyst({
                             <ShieldCheck className="w-3 h-3 text-emerald-600" />
                             <span>
                               Data Audit · {msg.audit.toolsCalled.length || 1} tool
-                              {msg.audit.toolsCalled.length === 1 ? '' : 's'} ·{' '}
-                              {msg.audit.benchmarkAvailable ? 'k-anonymized' : 'privacy-gated'}
+                              {msg.audit.toolsCalled.length === 1 ? '' : 's'}
+                              {msg.memoryUsedCount ? ` · ${msg.memoryUsedCount} mem` : ''}
                             </span>
                             <ChevronDown
                               className={`w-3 h-3 transition-transform ${auditOpen ? 'rotate-180' : ''}`}
                             />
                           </button>
-                          {auditOpen && (
-                            <div className="mt-1.5 p-2 rounded-lg bg-slate-50 border border-slate-200 text-[10px] text-slate-600 space-y-1">
-                              <div>
-                                <strong>Window:</strong> {msg.audit.dateWindow}
-                              </div>
-                              <div>
-                                <strong>Geography:</strong> {msg.audit.geographySummary}
-                              </div>
-                              <div>
-                                <strong>Stores:</strong> {msg.audit.activeStores} active /{' '}
-                                {msg.audit.categoryStores} category
-                              </div>
-                              {msg.audit.toolsCalled.length > 0 && (
-                                <div>
-                                  <strong>Tools:</strong> {msg.audit.toolsCalled.join(', ')}
-                                </div>
-                              )}
-                              {msg.audit.suppressionNote && (
-                                <div className="text-amber-700">{msg.audit.suppressionNote}</div>
-                              )}
+                        ) : (
+                          <span />
+                        )}
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => void handleMessageFeedback(msg, { rating: 'up' })}
+                            title="Helpful insight"
+                            className={`p-1 rounded transition-colors ${
+                              msg.rating === 'up'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'text-slate-400 hover:text-emerald-700 hover:bg-slate-100'
+                            }`}
+                          >
+                            <ThumbsUp className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleMessageFeedback(msg, { rating: 'down' })}
+                            title="Needs refinement"
+                            className={`p-1 rounded transition-colors ${
+                              msg.rating === 'down'
+                                ? 'bg-rose-100 text-rose-800'
+                                : 'text-slate-400 hover:text-rose-700 hover:bg-slate-100'
+                            }`}
+                          >
+                            <ThumbsDown className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleMessageFeedback(msg, { pin: !msg.pinned })}
+                            title={msg.pinned ? 'Unpin insight' : 'Pin insight to AI memory'}
+                            className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[9px] font-semibold rounded transition-colors ${
+                              msg.pinned
+                                ? 'bg-indigo-100 text-indigo-800'
+                                : 'text-slate-500 hover:text-indigo-700 hover:bg-slate-100'
+                            }`}
+                          >
+                            <Pin className="w-2.5 h-2.5" />
+                            {msg.pinned ? 'Pinned' : 'Pin'}
+                          </button>
+                        </div>
+                      </div>
+                      {msg.audit && auditOpen && (
+                        <div className="mt-1.5 p-2 rounded-lg bg-slate-50 border border-slate-200 text-[10px] text-slate-600 space-y-1">
+                          <div>
+                            <strong>Window:</strong> {msg.audit.dateWindow}
+                          </div>
+                          <div>
+                            <strong>Geography:</strong> {msg.audit.geographySummary}
+                          </div>
+                          <div>
+                            <strong>Stores:</strong> {msg.audit.activeStores} active /{' '}
+                            {msg.audit.categoryStores} category
+                          </div>
+                          {msg.audit.toolsCalled.length > 0 && (
+                            <div>
+                              <strong>Tools:</strong> {msg.audit.toolsCalled.join(', ')}
                             </div>
+                          )}
+                          {msg.audit.suppressionNote && (
+                            <div className="text-amber-700">{msg.audit.suppressionNote}</div>
                           )}
                         </div>
                       )}
@@ -503,6 +859,7 @@ export function ManufacturerAiAnalyst({
         )}
         <div ref={endRef} />
       </div>
+      )}
 
       {/* Input Bar */}
       <form onSubmit={handleSubmit} className="p-3 border-t border-slate-200 bg-white flex gap-2 shrink-0">

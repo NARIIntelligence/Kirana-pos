@@ -34,8 +34,9 @@ import { YouTubeEmbedCard } from './YouTubeEmbedCard';
 interface LandingPageProps {
   onOpenAuth: (mode: 'signin' | 'signup') => void;
   onOpenPartnerProgram?: () => void;
+  onOpenPartnerAuth?: (mode: 'signin' | 'signup') => void;
   onOpenManufacturerPortal?: (mode: 'signin' | 'signup') => void;
-  onOpenManufacturerLanding?: () => void;
+  onOpenManufacturerLanding?: (scrollToOnboard?: boolean) => void;
   previewConfig?: LandingPageConfig;
   previewSubConfig?: SubscriptionConfig;
   isPreview?: boolean;
@@ -67,6 +68,7 @@ const EMPTY_INQUIRY: ManufacturerInquiryInput = {
 export function LandingPage({
   onOpenAuth,
   onOpenPartnerProgram,
+  onOpenPartnerAuth,
   onOpenManufacturerPortal,
   onOpenManufacturerLanding,
   previewConfig,
@@ -165,7 +167,7 @@ export function LandingPage({
           </a>
 
           <nav
-            aria-label="Landing sections"
+            aria-label="Retailer navigation"
             className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600"
           >
             {config.retailers.visible && (
@@ -173,27 +175,8 @@ export function LandingPage({
                 href="#retailers"
                 className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
               >
-                For Retailers
+                Features
               </a>
-            )}
-            {config.manufacturers.visible && (
-              onOpenManufacturerLanding ? (
-                <button
-                  type="button"
-                  disabled={isPreview}
-                  onClick={() => !isPreview && onOpenManufacturerLanding()}
-                  className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
-                >
-                  For Brands &amp; Manufacturers
-                </button>
-              ) : (
-                <a
-                  href="#manufacturers"
-                  className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
-                >
-                  For Manufacturers
-                </a>
-              )
             )}
             {config.howItWorks.visible && (
               <a
@@ -203,15 +186,13 @@ export function LandingPage({
                 How It Works
               </a>
             )}
-            {onOpenPartnerProgram && (
-              <button
-                type="button"
-                disabled={isPreview}
-                onClick={() => !isPreview && onOpenPartnerProgram()}
-                className="text-emerald-700 hover:text-emerald-800 font-semibold transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
+            {config.retailers.visible && (
+              <a
+                href="#pricing"
+                className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
               >
-                Partner Program (Earn {subConfig.resellerCommissionPercent}%)
-              </button>
+                Pricing
+              </a>
             )}
           </nav>
 
@@ -223,15 +204,16 @@ export function LandingPage({
               onClick={() => handleOpenAuth('signin')}
               className="h-9 px-3 sm:px-3.5 text-xs sm:text-sm font-semibold text-slate-700 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
             >
-              Sign In
+              Retailer Login
             </button>
             <button
               type="button"
               disabled={isPreview}
               onClick={() => handleOpenAuth('signup')}
-              className="h-9 px-3.5 sm:px-4 text-xs sm:text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
+              className="h-9 px-3 sm:px-4 text-xs sm:text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
             >
-              Get Started
+              <span className="sm:hidden">Sign Up</span>
+              <span className="hidden sm:inline">Start Retailer Account</span>
             </button>
           </div>
         </div>
@@ -379,7 +361,7 @@ export function LandingPage({
                   )}
                 </div>
 
-                <div className="bg-white border border-emerald-200 rounded-xl px-5 py-4 shrink-0">
+                <div id="pricing" className="scroll-mt-24 bg-white border border-emerald-200 rounded-xl px-5 py-4 shrink-0">
                   <div className="font-mono text-2xl font-bold text-emerald-700 tabular-nums">
                     {formatINR(subConfig.monthlyPrice, true)}
                     <span className="text-sm font-sans font-medium text-slate-600">
@@ -818,51 +800,223 @@ export function LandingPage({
         )}
       </main>
 
-      {/* 6. Minimal Footer */}
-      <footer className="bg-slate-50 py-8">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-          <div>
-            <div className="text-sm font-bold text-slate-900">{config.brand.appName}</div>
-            {(config.brand.footerText || config.brand.tagline) && (
-              <div className="text-xs text-slate-500 mt-0.5">
-                {config.brand.footerText || config.brand.tagline}
+      {/* 6. Dark Slate 3-Column Ecosystem Footer */}
+      <footer className="bg-[#0F172A] text-slate-300 border-t border-slate-800">
+        {/* Top Ecosystem Callout Band */}
+        <div className="border-b border-slate-800/90">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-7 flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div>
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-400">
+                For Brands &amp; Partners
               </div>
-            )}
+              <h2 className="mt-1 text-base sm:text-lg font-semibold text-white">
+                Explore the QuickBill Manufacturer Intelligence &amp; Reseller Ecosystem
+              </h2>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5">
+              {onOpenManufacturerLanding && (
+                <button
+                  type="button"
+                  disabled={isPreview}
+                  onClick={() => !isPreview && onOpenManufacturerLanding(false)}
+                  className="h-9 px-4 inline-flex items-center gap-1.5 text-xs font-semibold text-slate-950 bg-emerald-400 hover:bg-emerald-300 rounded-lg transition-colors whitespace-nowrap disabled:opacity-60"
+                >
+                  Manufacturer Platform
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              )}
+              {onOpenPartnerProgram && (
+                <button
+                  type="button"
+                  disabled={isPreview}
+                  onClick={() => !isPreview && onOpenPartnerProgram()}
+                  className="h-9 px-4 inline-flex items-center gap-1.5 text-xs font-semibold text-white bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg transition-colors whitespace-nowrap disabled:opacity-60"
+                >
+                  Partner Program (Earn {subConfig.resellerCommissionPercent}%)
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* 3-Column Navigation Grid */}
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-12 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-10">
+          {/* Column 1: For Retailers */}
+          <div>
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-white">
+              For Retailers
+            </h3>
+            <ul className="mt-4 space-y-2.5 text-sm">
+              <li>
+                <button
+                  type="button"
+                  disabled={isPreview}
+                  onClick={() => handleOpenAuth('signin')}
+                  className="text-slate-300 hover:text-white transition-colors disabled:opacity-60"
+                >
+                  Retailer Login
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  disabled={isPreview}
+                  onClick={() => handleOpenAuth('signup')}
+                  className="text-slate-300 hover:text-white transition-colors disabled:opacity-60"
+                >
+                  Create Retailer Account
+                </button>
+              </li>
+              <li>
+                <a
+                  href="#pricing"
+                  className="text-slate-300 hover:text-white transition-colors"
+                >
+                  Subscription Pricing
+                </a>
+              </li>
+              <li>
+                <a
+                  href="#how-it-works"
+                  className="text-slate-300 hover:text-white transition-colors"
+                >
+                  How POS Billing Works
+                </a>
+              </li>
+            </ul>
           </div>
 
-          <div className="flex flex-wrap items-center gap-5 text-xs font-medium text-slate-600">
-            <button
-              type="button"
-              disabled={isPreview}
-              onClick={() => handleOpenAuth('signin')}
-              className="hover:text-slate-900 transition-colors whitespace-nowrap disabled:opacity-60"
-            >
-              Sign In
-            </button>
-            <button
-              type="button"
-              disabled={isPreview}
-              onClick={() => handleOpenAuth('signup')}
-              className="hover:text-slate-900 transition-colors whitespace-nowrap disabled:opacity-60"
-            >
-              Register Retailer
-            </button>
-            {onOpenPartnerProgram && (
-              <button
-                type="button"
-                disabled={isPreview}
-                onClick={() => !isPreview && onOpenPartnerProgram()}
-                className="text-emerald-700 font-semibold hover:text-emerald-800 transition-colors whitespace-nowrap disabled:opacity-60"
-              >
-                Partner Program (Earn {subConfig.resellerCommissionPercent}%)
-              </button>
-            )}
-            {config.manufacturers.visible && (
+          {/* Column 2: For Manufacturers & Brands */}
+          <div>
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-white">
+              For Manufacturers &amp; Brands
+            </h3>
+            <ul className="mt-4 space-y-2.5 text-sm">
+              <li>
+                {onOpenManufacturerLanding ? (
+                  <button
+                    type="button"
+                    disabled={isPreview}
+                    onClick={() => !isPreview && onOpenManufacturerLanding(false)}
+                    className="text-slate-300 hover:text-white transition-colors text-left disabled:opacity-60"
+                  >
+                    Manufacturer Intelligence Platform
+                  </button>
+                ) : (
+                  <a
+                    href="#manufacturers"
+                    className="text-slate-300 hover:text-white transition-colors"
+                  >
+                    Manufacturer Intelligence Platform
+                  </a>
+                )}
+              </li>
+              {onOpenManufacturerPortal && (
+                <li>
+                  <button
+                    type="button"
+                    disabled={isPreview}
+                    onClick={() => !isPreview && onOpenManufacturerPortal('signin')}
+                    className="text-slate-300 hover:text-white transition-colors text-left disabled:opacity-60"
+                  >
+                    Manufacturer Portal Login
+                  </button>
+                </li>
+              )}
+              <li>
+                {onOpenManufacturerLanding ? (
+                  <button
+                    type="button"
+                    disabled={isPreview}
+                    onClick={() => !isPreview && onOpenManufacturerLanding(true)}
+                    className="text-emerald-400 hover:text-emerald-300 font-medium transition-colors text-left disabled:opacity-60"
+                  >
+                    Onboard Your Brand / Request Access
+                  </button>
+                ) : (
+                  <a
+                    href="#manufacturers"
+                    className="text-emerald-400 hover:text-emerald-300 font-medium transition-colors"
+                  >
+                    Onboard Your Brand / Request Access
+                  </a>
+                )}
+              </li>
+            </ul>
+          </div>
+
+          {/* Column 3: For Resellers & Partners */}
+          <div>
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-white">
+              For Resellers &amp; Partners
+            </h3>
+            <ul className="mt-4 space-y-2.5 text-sm">
+              {onOpenPartnerProgram && (
+                <li>
+                  <button
+                    type="button"
+                    disabled={isPreview}
+                    onClick={() => !isPreview && onOpenPartnerProgram()}
+                    className="text-slate-300 hover:text-white transition-colors text-left disabled:opacity-60"
+                  >
+                    Partner Program (Earn {subConfig.resellerCommissionPercent}%)
+                  </button>
+                </li>
+              )}
+              {(onOpenPartnerAuth || onOpenPartnerProgram) && (
+                <li>
+                  <button
+                    type="button"
+                    disabled={isPreview}
+                    onClick={() => {
+                      if (isPreview) return;
+                      if (onOpenPartnerAuth) onOpenPartnerAuth('signin');
+                      else onOpenPartnerProgram?.();
+                    }}
+                    className="text-slate-300 hover:text-white transition-colors text-left disabled:opacity-60"
+                  >
+                    Partner / Reseller Login
+                  </button>
+                </li>
+              )}
+              {(onOpenPartnerAuth || onOpenPartnerProgram) && (
+                <li>
+                  <button
+                    type="button"
+                    disabled={isPreview}
+                    onClick={() => {
+                      if (isPreview) return;
+                      if (onOpenPartnerAuth) onOpenPartnerAuth('signup');
+                      else onOpenPartnerProgram?.();
+                    }}
+                    className="text-emerald-400 hover:text-emerald-300 font-medium transition-colors text-left disabled:opacity-60"
+                  >
+                    Join as Reseller Partner
+                  </button>
+                </li>
+              )}
+            </ul>
+          </div>
+        </div>
+
+        {/* Bottom Copyright Bar */}
+        <div className="border-t border-slate-800/90">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs text-slate-400">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="font-semibold text-white">{config.brand.appName}</span>
+              {(config.brand.footerText || config.brand.tagline) && (
+                <>
+                  <span className="text-slate-600">·</span>
+                  <span>{config.brand.footerText || config.brand.tagline}</span>
+                </>
+              )}
+            </div>
+            {config.brand.supportEmail && (
               <a
-                href="#manufacturers"
-                className="hover:text-slate-900 transition-colors whitespace-nowrap"
+                href={`mailto:${config.brand.supportEmail}`}
+                className="font-mono text-slate-400 hover:text-white transition-colors"
               >
-                Manufacturer Inquiry
+                {config.brand.supportEmail}
               </a>
             )}
           </div>

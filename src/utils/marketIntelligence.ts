@@ -3,17 +3,19 @@
  * Hard k-anonymity firewall: MIN_COMPANIES = 3 && MIN_STORES = 3.
  * ZERO competitor company names, brand names, SKU names, or individual competitor sales ever leave this module.
  */
-import { normalizeMatchToken } from './companyExtractor';
-import { normalizePincode, parsePincodeList, resolveRetailerState } from './indianGeo';
+import { normalizeMatchToken } from './companyExtractor.ts';
+import { normalizePincode, parsePincodeList, resolveRetailerState } from './indianGeo.ts';
+import type { StockSummaryKpis } from './stockIntelligence.ts';
 import {
   canonicalCompanyKey,
   getEffectiveApprovedKeywords,
-  ManufacturerScopeProfile,
+  type ManufacturerScopeProfile,
   matchesApprovedKeywords,
   normalizeKeywordList,
   resolveApprovedKeywordExact,
   resolveAssignedBrandExact,
-} from './manufacturerScope';
+} from './manufacturerScope.ts';
+import { safeTimestampToIso, safeTimestampToMillis } from './timestamp.ts';
 
 export const K_ANONYMITY_MIN_COMPANIES = 3;
 export const K_ANONYMITY_MIN_STORES = 3;
@@ -55,6 +57,9 @@ export interface MarketSalesDailyRecord {
   mrpValue: number;
   billCount: number;
   avgSellingPrice: number;
+  minSellingPrice?: number;
+  maxSellingPrice?: number;
+  priceDiscountValue?: number;
   variantLabel?: string;
   attributes?: Record<string, string>;
 }
@@ -268,6 +273,7 @@ export interface MarketIntelligenceResponse {
   dailyTrend: DailyTrendPoint[];
   whiteSpaceStores: WhiteSpaceStoreRow[];
   districtCoverage?: DistrictCoverageResult;
+  stockSummary?: StockSummaryKpis;
 }
 
 function r2(n: number): number {
@@ -279,15 +285,30 @@ function growthPct(current: number, previous: number): number | null {
   return r2(((current - previous) / previous) * 100);
 }
 
-export function toDateKey(date: Date): string {
+export function toDateKey(dateInput: Date | unknown): string {
+  const date =
+    dateInput instanceof Date
+      ? dateInput
+      : new Date(safeTimestampToMillis(dateInput) || Date.now());
   const y = date.getUTCFullYear();
   const m = String(date.getUTCMonth() + 1).padStart(2, '0');
   const d = String(date.getUTCDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
 }
 
+export function normalizeDateKey(val: unknown): string {
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+    const iso = safeTimestampToIso(trimmed);
+    return iso ? iso.slice(0, 10) : '';
+  }
+  const iso = safeTimestampToIso(val);
+  return iso ? iso.slice(0, 10) : '';
+}
+
 export function formatMonthKey(dateKey: string): string {
-  return dateKey.slice(0, 7);
+  return String(dateKey ?? '').slice(0, 7);
 }
 
 function parseDateKeyUtc(key: string): Date | null {
@@ -450,9 +471,10 @@ export function computeMarketIntelligence(
   const citiesSet = new Set(cleanCities.map((c) => c.toLowerCase()));
   const pincodesSet = new Set(cleanPincodes);
 
-  // Normalize records with pincode-based state fallback
+  // Normalize records with pincode-based state fallback and safe dateKey parsing
   const normalized = allRecords.map((r) => ({
     ...r,
+    dateKey: normalizeDateKey(r.dateKey),
     state: resolveRetailerState(r.state, r.pincode),
     city: String(r.city ?? '').trim(),
     pincode: normalizePincode(r.pincode),
@@ -790,7 +812,9 @@ export function computeMarketIntelligence(
     rt.skus.add(r.barcode);
     if (!rt.district && r.district) rt.district = r.district;
     if (!rt.locality && r.locality) rt.locality = r.locality;
-    if (r.dateKey > rt.lastSaleDate) rt.lastSaleDate = r.dateKey;
+    if (safeTimestampToMillis(r.dateKey) > safeTimestampToMillis(rt.lastSaleDate)) {
+      rt.lastSaleDate = r.dateKey;
+    }
     const brandName = r.brand || 'Unbranded';
     rt.brandRev.set(brandName, (rt.brandRev.get(brandName) ?? 0) + r.revenue);
     retailerAgg.set(r.retailerUid, rt);
@@ -1400,7 +1424,8 @@ export function computeOwnSkuDrilldown(
   const targetCity = options.city ? options.city.trim().toLowerCase() : '';
 
   for (const r of allRecords) {
-    if (r.dateKey < options.startDate || r.dateKey > options.endDate) continue;
+    const recDateKey = normalizeDateKey(r.dateKey);
+    if (!recDateKey || recDateKey < options.startDate || recDateKey > options.endDate) continue;
     if (options.retailerUid && r.retailerUid !== options.retailerUid) continue;
     if (targetPin && normalizePincode(r.pincode) !== targetPin) continue;
     if (targetState && resolveRetailerState(r.state, r.pincode).toLowerCase() !== targetState) continue;
@@ -1428,14 +1453,16 @@ export function computeOwnSkuDrilldown(
       unitsSold: 0,
       revenue: 0,
       mrpValue: 0,
-      lastSaleDate: r.dateKey,
+      lastSaleDate: recDateKey,
       matchedKeyword: match.matchedKeyword ?? '',
     };
     prev.unitsSold += Math.max(0, Number(r.unitsSold) || 0);
     prev.revenue += Math.max(0, Number(r.revenue) || 0);
     prev.mrpValue +=
       r.mrpValue > 0 ? r.mrpValue : Math.max(0, Number(r.mrp) || 0) * Math.max(0, Number(r.unitsSold) || 0);
-    if (r.dateKey > prev.lastSaleDate) prev.lastSaleDate = r.dateKey;
+    if (safeTimestampToMillis(recDateKey) > safeTimestampToMillis(prev.lastSaleDate)) {
+      prev.lastSaleDate = recDateKey;
+    }
     agg.set(r.barcode, prev);
   }
 

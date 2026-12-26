@@ -633,6 +633,22 @@ export interface ManufacturerCmsConfig {
     subtitle: string;
     pillars: LandingCmsCardItem[];
   };
+  retailerOnboarding: {
+    visible: boolean;
+    badge: string;
+    title: string;
+    subtitle: string;
+    pillars: LandingCmsCardItem[];
+  };
+  salesDataFlow: {
+    visible: boolean;
+    badge: string;
+    title: string;
+    subtitle: string;
+    steps: LandingCmsCardItem[];
+    privacyTitle: string;
+    privacyPoints: LandingCmsCardItem[];
+  };
   howItWorks: {
     visible: boolean;
     title: string;
@@ -668,6 +684,9 @@ export interface ManufacturerCmsConfig {
 export const MANUFACTURER_CMS_LIMITS = {
   MAX_CAPABILITIES: 8,
   MAX_PILLARS: 6,
+  MAX_ONBOARDING_PILLARS: 6,
+  MAX_DATA_FLOW_STEPS: 6,
+  MAX_PRIVACY_POINTS: 6,
   MAX_STEPS: 6,
   MAX_METRICS: 6,
   MAX_FAQS: 12,

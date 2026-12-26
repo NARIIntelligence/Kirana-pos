@@ -1,24 +1,32 @@
 import { useCallback, useMemo, useState } from 'react';
 import {
+  BadgePercent,
+  Boxes,
   Building2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock,
+  Compass,
+  FileSpreadsheet,
   LayoutDashboard,
   LineChart,
+  Loader2,
   LogOut,
-  MapPin,
   Menu,
   Package,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
-  Store,
   X,
 } from 'lucide-react';
+import { auth } from '../../lib/firebase';
 import { UserProfile } from '../../types/models';
+import {
+  downloadExecutiveIntelligenceWorkbook,
+  type ManufacturerExportBundle,
+} from '../../utils/manufacturerExcelExport';
 import {
   getEffectiveApprovedKeywords,
   isActiveManufacturerProfile,
@@ -35,8 +43,19 @@ import {
   SuggestedFiltersPatch,
 } from './MarketIntelligenceTab';
 import { MyBrandsCatalogTab } from './MyBrandsCatalogTab';
+import { PeerInsightsView } from './PeerInsightsView';
+import { PricingComplianceView } from './PricingComplianceView';
+import { StockMonitorView } from './StockMonitorView';
 
-type ManufacturerView = 'overview' | 'intelligence' | 'drilldown' | 'catalog' | 'territories';
+type ManufacturerView =
+  | 'overview'
+  | 'intelligence'
+  | 'drilldown'
+  | 'pricing'
+  | 'stock'
+  | 'catalog'
+  | 'peers'
+  | 'territories';
 
 interface ManufacturerDashboardProps {
   profile: UserProfile;
@@ -52,33 +71,39 @@ const NAV_ITEMS: Array<{
 }> = [
   {
     id: 'overview',
-    label: 'Executive Overview',
-    subtitle: 'KPI snapshot, trend & top movers',
+    label: 'Command Universe',
+    subtitle: 'Executive KPIs, pricing & stock alerts, top movers',
     icon: LayoutDashboard,
   },
   {
     id: 'intelligence',
-    label: 'Market Intelligence',
-    subtitle: 'Charts, share & full analytics',
+    label: 'Sales Universe',
+    subtitle: 'Market trends, share % & store-SKU sales drilldown',
     icon: LineChart,
   },
   {
-    id: 'drilldown',
-    label: 'Retailer & SKU Drilldown',
-    subtitle: 'Store-level sales & white-space',
-    icon: Store,
+    id: 'pricing',
+    label: 'Pricing & MRP Compliance',
+    subtitle: 'Retailer selling vs. MRP, discounts & overcharging',
+    icon: BadgePercent,
+  },
+  {
+    id: 'stock',
+    label: 'Stock & Inventory',
+    subtitle: 'Live shelf units, selling value, OOS & DOI monitor',
+    icon: Boxes,
   },
   {
     id: 'catalog',
-    label: 'My Global Catalog',
-    subtitle: 'Live keyword-scoped SKU manager',
+    label: 'Catalog & SKU Adoption',
+    subtitle: 'Keyword-scoped catalog, shelf reach & dormant SKUs',
     icon: Package,
   },
   {
-    id: 'territories',
-    label: 'Saved Territories',
-    subtitle: 'Reusable Indian pincode clusters',
-    icon: MapPin,
+    id: 'peers',
+    label: 'Peers & Territory Gaps',
+    subtitle: 'Privacy-safe peer benchmarks & Indian pincode clusters',
+    icon: Compass,
   },
 ];
 
@@ -93,6 +118,7 @@ export function ManufacturerDashboard({
   const [scopeOpen, setScopeOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
   const [refreshSignal, setRefreshSignal] = useState(0);
+  const [exportingBundle, setExportingBundle] = useState(false);
   const [syncMeta, setSyncMeta] = useState<{ version: number; syncedAtMs: number; count: number } | null>(
     null,
   );
@@ -101,16 +127,17 @@ export function ManufacturerDashboard({
     patch: SuggestedFiltersPatch;
   } | null>(null);
 
-  const [aiFilters, setAiFilters] = useState<ActiveIntelligenceFiltersContext>({
+  const [sharedFilters, setSharedFilters] = useState<ActiveIntelligenceFiltersContext>({
     dateRange: '30d',
     geoLevel: 'all',
     states: [],
     cities: [],
+    districts: [],
     pincodes: [],
   });
 
   const handleFiltersChange = useCallback((next: ActiveIntelligenceFiltersContext) => {
-    setAiFilters(next);
+    setSharedFilters(next);
   }, []);
 
   const handleSyncMetaChange = useCallback(
@@ -123,6 +150,19 @@ export function ManufacturerDashboard({
   const handleApplySuggestedFilters = useCallback(
     (patch: SuggestedFiltersPatch) => {
       setExternalFilterPatch({ version: Date.now(), patch });
+      setSharedFilters((prev) => ({
+        ...prev,
+        ...(patch.dateRange ? { dateRange: patch.dateRange } : {}),
+        ...(Array.isArray(patch.states) ? { states: patch.states } : {}),
+        ...(Array.isArray(patch.cities) ? { cities: patch.cities } : {}),
+        ...(Array.isArray(patch.districts) ? { districts: patch.districts } : {}),
+        ...(Array.isArray(patch.pincodes) ? { pincodes: patch.pincodes } : {}),
+        ...(typeof patch.brand === 'string' ? { brand: patch.brand || undefined } : {}),
+        ...(typeof patch.category === 'string' ? { category: patch.category || undefined } : {}),
+        ...(typeof patch.approvedKeyword === 'string'
+          ? { approvedKeyword: patch.approvedKeyword || undefined }
+          : {}),
+      }));
       if (activeView === 'catalog' || activeView === 'territories') {
         setActiveView('intelligence');
       }
@@ -134,6 +174,56 @@ export function ManufacturerDashboard({
   const handleSwitchIntelligenceMode = useCallback((mode: IntelligenceViewMode) => {
     setActiveView(mode);
   }, []);
+
+  const handleOpenDomain = useCallback((domain: 'pricing' | 'stock' | 'catalog' | 'peers') => {
+    setActiveView(domain);
+  }, []);
+
+  const handleExportFullIntelligence = useCallback(async () => {
+    setExportingBundle(true);
+    try {
+      const token = await auth.currentUser?.getIdToken();
+      if (!token) throw new Error('Session expired. Please sign in again.');
+
+      const resp = await fetch('/api/manufacturer/intelligence/export-bundle', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          dateRange: sharedFilters.dateRange,
+          startDate: sharedFilters.startDate,
+          endDate: sharedFilters.endDate,
+          geoLevel: sharedFilters.geoLevel,
+          states: sharedFilters.states,
+          cities: sharedFilters.cities,
+          districts: sharedFilters.districts,
+          pincodes: sharedFilters.pincodes,
+          brand: sharedFilters.brand,
+          category: sharedFilters.category,
+          approvedKeyword: sharedFilters.approvedKeyword,
+        }),
+      });
+
+      const json = (await resp.json().catch(() => ({}))) as ManufacturerExportBundle & {
+        error?: string;
+      };
+      if (!resp.ok) {
+        throw new Error(json.error || `Failed to export intelligence (${resp.status}).`);
+      }
+
+      const fileName = downloadExecutiveIntelligenceWorkbook(json);
+      onNotify('success', `Downloaded 10-sheet executive workbook: ${fileName}`);
+    } catch (err) {
+      onNotify(
+        'error',
+        err instanceof Error ? err.message : 'Unable to generate executive Excel workbook.',
+      );
+    } finally {
+      setExportingBundle(false);
+    }
+  }, [onNotify, sharedFilters]);
 
   const approvedKeywords = useMemo(() => getEffectiveApprovedKeywords(profile), [profile]);
   const excludedKeywords = useMemo(
@@ -151,7 +241,13 @@ export function ManufacturerDashboard({
         ? approvedKeywords[0]
         : profile.shopName || profile.email);
 
-  const currentNav = NAV_ITEMS.find((n) => n.id === activeView) || NAV_ITEMS[0];
+  const normalizedNavId: ManufacturerView =
+    activeView === 'drilldown'
+      ? 'intelligence'
+      : activeView === 'territories'
+        ? 'peers'
+        : activeView;
+  const currentNav = NAV_ITEMS.find((n) => n.id === normalizedNavId) || NAV_ITEMS[0];
 
   if (!isActive) {
     return (
@@ -250,15 +346,8 @@ export function ManufacturerDashboard({
                   <div className="uppercase tracking-wider font-semibold text-emerald-400 mb-1">
                     Approved Keywords
                   </div>
-                  <div className="flex flex-wrap gap-1">
-                    {approvedKeywords.map((kw) => (
-                      <span
-                        key={kw}
-                        className="px-1.5 py-0.5 bg-emerald-950/90 text-emerald-300 border border-emerald-800/80 rounded"
-                      >
-                        {kw}
-                      </span>
-                    ))}
+                  <div className="text-slate-200 leading-relaxed">
+                    {approvedKeywords.join(' · ') || 'Company Assigned'}
                   </div>
                 </div>
                 {excludedKeywords.length > 0 && (
@@ -266,15 +355,8 @@ export function ManufacturerDashboard({
                     <div className="uppercase tracking-wider font-semibold text-rose-400 mb-1">
                       Excluded Terms
                     </div>
-                    <div className="flex flex-wrap gap-1">
-                      {excludedKeywords.map((kw) => (
-                        <span
-                          key={kw}
-                          className="px-1.5 py-0.5 bg-rose-950/90 text-rose-300 border border-rose-800/80 rounded"
-                        >
-                          {kw}
-                        </span>
-                      ))}
+                    <div className="text-rose-200 leading-relaxed">
+                      {excludedKeywords.join(' · ')}
                     </div>
                   </div>
                 )}
@@ -284,11 +366,11 @@ export function ManufacturerDashboard({
         )}
       </div>
 
-      {/* Navigation Links */}
+      {/* Unified 6-Domain Navigation Links */}
       <nav aria-label="Manufacturer workspace navigation" className="flex-1 p-2.5 space-y-1 overflow-y-auto">
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
-          const active = activeView === item.id;
+          const active = normalizedNavId === item.id;
           return (
             <button
               key={item.id}
@@ -385,23 +467,40 @@ export function ManufacturerDashboard({
 
             <div className="flex items-center gap-2 shrink-0">
               {syncMeta && (
-                <span className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-md tabular-nums">
+                <span className="hidden 2xl:inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-800 tabular-nums whitespace-nowrap">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                   Synced v{syncMeta.version} · {syncMeta.count} SKUs
                 </span>
               )}
               <button
                 type="button"
+                disabled={exportingBundle}
+                onClick={() => void handleExportFullIntelligence()}
+                title="Download 10-sheet Executive Intelligence Workbook (.xlsx)"
+                className="h-8 px-3 text-xs font-semibold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-60 transition-colors"
+              >
+                {exportingBundle ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                )}
+                <span className="hidden md:inline">
+                  {exportingBundle ? 'Building 10 Sheets...' : 'Export Full Intelligence (.xlsx)'}
+                </span>
+                <span className="md:hidden">Export .xlsx</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setRefreshSignal((n) => n + 1)}
-                title="Refresh catalog & sales"
-                className="h-8 w-8 inline-flex items-center justify-center text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg"
+                title="Refresh catalog, pricing, stock & sales"
+                className="h-8 w-8 inline-flex items-center justify-center text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg shrink-0"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
               </button>
               <button
                 type="button"
                 onClick={() => setAiOpen((prev) => !prev)}
-                className={`h-8 px-3 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                className={`h-8 px-3 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
                   aiOpen
                     ? 'bg-slate-900 text-white hover:bg-slate-800'
                     : 'bg-indigo-700 text-white hover:bg-indigo-800'
@@ -411,13 +510,13 @@ export function ManufacturerDashboard({
                 <span className="hidden sm:inline">{aiOpen ? 'Hide AI Panel' : 'AI Analyst'}</span>
                 <span className="sm:hidden">AI</span>
               </button>
-              <div className="hidden sm:block">
+              <div className="hidden sm:block shrink-0">
                 <PWAInstallButton />
               </div>
               <button
                 type="button"
                 onClick={onLogout}
-                className="inline-flex items-center gap-1.5 h-8 px-2.5 sm:px-3 text-xs font-medium text-slate-700 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 h-8 px-2.5 sm:px-3 text-xs font-medium text-slate-700 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg whitespace-nowrap shrink-0"
               >
                 <LogOut className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">Sign out</span>
@@ -426,7 +525,7 @@ export function ManufacturerDashboard({
           </header>
 
           {/* Workspace Body */}
-          <main className="flex-1 p-3 sm:p-5 max-w-[1600px] w-full mx-auto">
+          <main className="flex-1 p-3 sm:p-5 max-w-[1600px] w-full mx-auto space-y-4">
             {activeView === 'catalog' ? (
               <MyBrandsCatalogTab
                 profile={profile}
@@ -434,13 +533,83 @@ export function ManufacturerDashboard({
                 onSyncMetaChange={handleSyncMetaChange}
                 onNotify={onNotify}
               />
+            ) : activeView === 'pricing' ? (
+              <PricingComplianceView
+                profile={profile}
+                refreshSignal={refreshSignal}
+                initialFilters={sharedFilters}
+                onFiltersChange={handleFiltersChange}
+                onOpenAiAnalyst={() => setAiOpen(true)}
+                onNotify={onNotify}
+              />
+            ) : activeView === 'stock' ? (
+              <StockMonitorView
+                profile={profile}
+                refreshSignal={refreshSignal}
+                initialFilters={sharedFilters}
+                onFiltersChange={handleFiltersChange}
+                onOpenAiAnalyst={() => setAiOpen(true)}
+                onNotify={onNotify}
+              />
+            ) : activeView === 'peers' || activeView === 'territories' ? (
+              <div className="space-y-4">
+                <div className="bg-white border border-slate-200 rounded-xl p-1.5 inline-flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setActiveView('peers')}
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap transition-colors ${
+                      activeView === 'peers'
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Privacy-Safe Peer Benchmarks
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveView('territories')}
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap transition-colors ${
+                      activeView === 'territories'
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Saved Pincode Territories
+                  </button>
+                </div>
+
+                {activeView === 'peers' ? (
+                  <PeerInsightsView
+                    refreshSignal={refreshSignal}
+                    initialFilters={sharedFilters}
+                    onFiltersChange={handleFiltersChange}
+                    onOpenAiAnalyst={() => setAiOpen(true)}
+                    onNotify={onNotify}
+                  />
+                ) : (
+                  <MarketIntelligenceTab
+                    profile={profile}
+                    mode="territories"
+                    refreshSignal={refreshSignal}
+                    initialFilters={sharedFilters}
+                    externalFilterPatch={externalFilterPatch}
+                    onSwitchMode={handleSwitchIntelligenceMode}
+                    onOpenDomain={handleOpenDomain}
+                    onFiltersChange={handleFiltersChange}
+                    onOpenAiAnalyst={() => setAiOpen(true)}
+                    onNotify={onNotify}
+                  />
+                )}
+              </div>
             ) : (
               <MarketIntelligenceTab
                 profile={profile}
                 mode={activeView}
                 refreshSignal={refreshSignal}
+                initialFilters={sharedFilters}
                 externalFilterPatch={externalFilterPatch}
                 onSwitchMode={handleSwitchIntelligenceMode}
+                onOpenDomain={handleOpenDomain}
                 onFiltersChange={handleFiltersChange}
                 onOpenAiAnalyst={() => setAiOpen(true)}
                 onNotify={onNotify}
@@ -457,7 +626,7 @@ export function ManufacturerDashboard({
               mode="docked"
               onClose={() => setAiOpen(false)}
               profile={profile}
-              filters={aiFilters}
+              filters={sharedFilters}
               onApplySuggestedFilters={handleApplySuggestedFilters}
             />
           </aside>
@@ -472,7 +641,7 @@ export function ManufacturerDashboard({
             mode="drawer"
             onClose={() => setAiOpen(false)}
             profile={profile}
-            filters={aiFilters}
+            filters={sharedFilters}
             onApplySuggestedFilters={handleApplySuggestedFilters}
           />
         </div>

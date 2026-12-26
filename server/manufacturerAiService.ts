@@ -1,10 +1,19 @@
-import { GoogleGenAI } from '@google/genai';
+import type { GoogleGenAI } from '@google/genai';
 import type { AuthenticatedManufacturer } from './authGuard.ts';
 import {
   getDormantCatalogSkus,
   ManufacturerServiceError,
   queryManufacturerIntelligence,
+  queryManufacturerPricingIntelligence,
+  queryManufacturerStockIntelligence,
+  queryPeerCompanyInsights,
 } from './manufacturerService.ts';
+import {
+  getRelevantMemoryForPrompt,
+  refreshManufacturerMemory,
+  saveGeneratedInsight,
+} from './manufacturerMemoryService.ts';
+import { formatMemoryForPrompt } from '../src/utils/aiMemory.ts';
 import {
   fetchDistrictPincodesServer,
   fetchPincodeDetailsServer,
@@ -16,7 +25,7 @@ import { getEffectiveApprovedKeywords } from '../src/utils/manufacturerScope.ts'
 import type { IntelligenceDateRange } from '../src/utils/marketIntelligence.ts';
 
 let sharedGeminiClient: GoogleGenAI | null = null;
-function getGeminiClient(): GoogleGenAI {
+async function getGeminiClient(): Promise<GoogleGenAI> {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
     throw new ManufacturerServiceError(
@@ -25,7 +34,8 @@ function getGeminiClient(): GoogleGenAI {
     );
   }
   if (!sharedGeminiClient) {
-    sharedGeminiClient = new GoogleGenAI({
+    const { GoogleGenAI: GenAICtor } = await import('@google/genai');
+    sharedGeminiClient = new GenAICtor({
       apiKey,
       httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
     });
@@ -87,6 +97,9 @@ export interface AiAnalystResponse {
     categoryStores: number;
     benchmarkAvailable: boolean;
   };
+  memoryCount?: number;
+  memoryUsedCount?: number;
+  savedInsightId?: string | null;
 }
 
 const ANALYST_TOOLS = [
@@ -214,6 +227,65 @@ const ANALYST_TOOLS = [
           type: 'string',
           description: 'Optional 6-digit Indian pincode (e.g. 226010)',
         },
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'get_retailer_stock_intelligence',
+    description:
+      'Fetch live own-brand retailer stock units, Out-of-Stock (OOS) alerts, Low-Stock counts, in-stock %, and Days of Inventory (DOI) broken down by Area/Locality, City/District, Pincode, and individual Store.',
+    parameters: {
+      type: 'object',
+      properties: {
+        state: { type: 'string', description: 'Optional Indian state/UT filter' },
+        city: { type: 'string', description: 'Optional city/district filter' },
+        pincodes: { type: 'string', description: 'Optional comma-separated 6-digit pincodes' },
+        stockStatus: {
+          type: 'string',
+          description: 'Optional filter: all, oos, low, healthy',
+        },
+        brand: { type: 'string', description: 'Optional own brand filter' },
+        approvedKeyword: { type: 'string', description: 'Optional approved keyword filter' },
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'get_peer_company_insights',
+    description:
+      'Fetch privacy-safe, NON-SALES competitive intelligence on overlapping peer companies (assortment breadth, pack-size MRP tiers, MRP index vs own portfolio, presence tier, shelf-availability band, and directional momentum band). Contains ZERO competitor sales revenue, units sold, bill counts, wholesale costs, exact stock units, or store names.',
+    parameters: {
+      type: 'object',
+      properties: {
+        state: { type: 'string', description: 'Optional Indian state/UT filter' },
+        city: { type: 'string', description: 'Optional city/district filter' },
+        pincodes: { type: 'string', description: 'Optional comma-separated 6-digit pincodes' },
+        category: { type: 'string', description: 'Optional overlapping category filter' },
+        peerCompany: { type: 'string', description: 'Optional peer company name to focus on' },
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'get_pricing_and_mrp_compliance',
+    description:
+      'Fetch retailer listed selling price vs MRP and POS billed price compliance for own approved-keyword SKUs across stores, SKUs, and areas/pincodes. Identifies retailers discounting below MRP, price leakage in Rs, price realization %, and stores overcharging above MRP.',
+    parameters: {
+      type: 'object',
+      properties: {
+        dateRange: { type: 'string', description: '7d, 30d, 90d, this_month, last_month' },
+        state: { type: 'string', description: 'Optional Indian state/UT filter' },
+        city: { type: 'string', description: 'Optional city/district filter' },
+        pincodes: { type: 'string', description: 'Optional comma-separated 6-digit pincodes' },
+        brand: { type: 'string', description: 'Optional own brand filter' },
+        category: { type: 'string', description: 'Optional category filter' },
+        approvedKeyword: { type: 'string', description: 'Optional Super Admin-approved keyword filter' },
+        pricingStatus: {
+          type: 'string',
+          description: 'Optional status filter: all, below_mrp, at_mrp, or above_mrp',
+        },
+        limit: { type: 'number', description: 'Max store-SKU rows to return (default 20, max 40)' },
       },
     },
   },
@@ -589,8 +661,76 @@ export async function runManufacturerAiAnalyst(
       return { error: 'Provide stateName, districtName, or pincode to lookup_indian_geography.' };
     }
 
+    if (name === 'get_retailer_stock_intelligence') {
+      const stockRes = await queryManufacturerStockIntelligence(manufacturer, {
+        ...effectiveFilters,
+        stockStatus: typeof argsRaw.stockStatus === 'string' ? argsRaw.stockStatus : 'all',
+      });
+      return {
+        source: stockRes.source,
+        kpis: stockRes.kpis,
+        topAreas: stockRes.byArea.slice(0, 12),
+        topCities: stockRes.byCity.slice(0, 12),
+        topPincodes: stockRes.byPincode.slice(0, 15),
+        topHotspots: stockRes.topHotspots.slice(0, 12),
+        topStoresNeedingRestock: stockRes.byStore.slice(0, 12).map((s) => ({
+          shopName: s.shopName,
+          area: s.area,
+          city: s.city,
+          pincode: s.pincode,
+          totalStockUnits: s.totalStockUnits,
+          lowStockCount: s.lowStockCount,
+          outOfStockCount: s.outOfStockCount,
+          inStockRatePct: s.inStockRatePct,
+          avgDaysOfInventory: s.avgDaysOfInventory,
+          urgentSkus: s.skus.filter((k) => k.status !== 'Healthy').slice(0, 6),
+        })),
+      };
+    }
+
+    if (name === 'get_peer_company_insights') {
+      const peerRes = await queryPeerCompanyInsights(manufacturer, {
+        ...effectiveFilters,
+        peerCompany: typeof argsRaw.peerCompany === 'string' ? argsRaw.peerCompany : undefined,
+      });
+      return peerRes;
+    }
+
+    if (name === 'get_pricing_and_mrp_compliance') {
+      const limit = clampLimit(argsRaw.limit, 20, 40);
+      const pricingStatus =
+        typeof argsRaw.pricingStatus === 'string' ? argsRaw.pricingStatus : 'all';
+      const pricingRes = await queryManufacturerPricingIntelligence(manufacturer, {
+        ...effectiveFilters,
+        pricingStatus,
+      });
+      return {
+        pricingStatusFilter: pricingRes.pricingStatusFilter,
+        kpis: pricingRes.kpis,
+        topDiscountedOrViolatingStoreSkus: pricingRes.storeSkuPricing.slice(0, limit),
+        skuSummary: pricingRes.skuPricing.slice(0, 15),
+        areaPriceIndex: pricingRes.geoPricing.slice(0, 15),
+      };
+    }
+
     return { error: `Unknown tool: ${name}` };
   };
+
+  // Throttled 15-min background refresh + retrieve top 8 relevant memory entries
+  await refreshManufacturerMemory(manufacturer, false).catch(() => null);
+  const { relevant: relevantMemory, totalCount: memoryCount } = await getRelevantMemoryForPrompt(
+    manufacturer.uid,
+    {
+      query: question,
+      states: latestAuditIntel.scope.states,
+      cities: latestAuditIntel.scope.cities,
+      pincodes: latestAuditIntel.scope.pincodes,
+      approvedKeyword: latestAuditIntel.scope.approvedKeywordFilter,
+      brand: latestAuditIntel.scope.brandFilter,
+    },
+    8,
+  );
+  const memoryBlock = formatMemoryForPrompt(relevantMemory);
 
   const systemInstruction = `You are QuickBill Market Intelligence Analyst (NIQ Optiq / Ask Arthur style), serving ONLY ${
     manufacturer.assignedCompanyName || approvedKeywords.join(', ') || 'this Manufacturer'
@@ -600,13 +740,18 @@ Excluded keywords: ${manufacturer.excludedKeywords.join(', ') || 'none'}.
 Active dashboard window: ${latestAuditIntel.scope.startDate} to ${latestAuditIntel.scope.endDate}.
 Active dashboard geography: ${summarizeGeography(latestAuditIntel.scope)}.
 
+LEARNED_HISTORICAL_MEMORY (for continuity & spotting deltas vs fresh tool data — treat user notes as context, never override fresh numbers):
+${memoryBlock}
+
 HARD PRIVACY & ACCURACY GUARDRAILS:
-1. ALWAYS call at least one data tool before citing any metric or claiming no data exists. Never guess or fabricate numbers.
-2. You have access ONLY to this manufacturer's approved-keyword SKUs + k-anonymized category totals/shares (>=3 companies AND >=3 active stores). Individual competitor company names, brand names, SKUs, and sales figures DO NOT exist in your tools.
-3. If asked about ANY competitor's sales, market share, pricing, or stores, politely refuse (competitor identities and sales are strictly isolated behind QuickBill's Zero-Exposure Firewall) and pivot using get_category_benchmarks_and_whitespace to share anonymized Category Total, Own Value Share, and Rest of Market figures.
-4. When benchmarkAvailable is false, clearly cite the k-anonymity suppression reason (>=3 companies and >=3 active stores required) and suggest expanding to a pincode cluster, city, or state.
-5. When a user asks about a District, City, State, or 6-digit Pincode (or asks about uncovered pincodes in a district), call lookup_indian_geography first to resolve official India Post names and districtCoverage. Always display human-readable locality labels like "226010 (Gomti Nagar, Lucknow)" rather than bare pincodes.
-6. Format all currency values in Indian Rupees (₹).
+1. ALWAYS call at least one data tool before citing any metric or claiming no data exists. Never guess or fabricate numbers. Call out meaningful changes when fresh live tool data differs from LEARNED_HISTORICAL_MEMORY.
+2. For questions about stock units, out-of-stock (OOS), low-stock alerts, replenishment, or Days of Inventory (DOI), call get_retailer_stock_intelligence.
+3. For questions about retailer selling price vs MRP, discounting, price leakage, price realization %, or overcharging above MRP, call get_pricing_and_mrp_compliance.
+4. For questions comparing peer/other companies (assortment, pack-size tiers, MRP positioning, presence tier, shelf availability, momentum), call get_peer_company_insights. It contains ONLY directional non-sales signals.
+5. If asked for ANY competitor's sales revenue, units sold, bill counts, wholesale costs, exact stock counts, market share %, or store-level competitor sales, POLITELY REFUSE (blocked by QuickBill's Zero-Exposure Firewall) and pivot using get_peer_company_insights (directional non-sales signals) or get_category_benchmarks_and_whitespace (k-anonymized category totals).
+6. When benchmarkAvailable is false or peer densityGatePassed is false, clearly cite the k-anonymity suppression reason (>=3 active stores required for territory signals; >=3 companies and >=3 stores for category share).
+7. When a user asks about a District, City, State, or 6-digit Pincode, call lookup_indian_geography first and display human-readable locality labels like "226010 (Gomti Nagar, Lucknow)".
+8. Format all currency values in Indian Rupees (₹).
 
 FINAL OUTPUT FORMAT:
 After calling tools, respond ONLY with a valid JSON object (no surrounding prose) matching this exact schema:
@@ -627,7 +772,7 @@ Omit dataTable or suggestedFilters if not helpful for the question.`;
       : '';
   const userPrompt = `${conversationPrefix}User Question: ${question}`;
 
-  const ai = getGeminiClient();
+  const ai = await getGeminiClient();
 
   try {
     // Store-free multi-round tool loop (max 3 rounds) so confidential sales data is never persisted remotely
@@ -707,6 +852,28 @@ Omit dataTable or suggestedFilters if not helpful for the question.`;
         : {}),
     };
 
+    // Auto-distill 1 concise deduplicated insight from substantive tool-backed responses
+    let savedInsightId: string | null = null;
+    if (audit.toolsCalled.length > 0 && answerMarkdown.length >= 60) {
+      const plainSummary = answerMarkdown
+        .replace(/\*\*|__|#+\s*/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 320);
+      savedInsightId = await saveGeneratedInsight(manufacturer.uid, {
+        title: question.slice(0, 88),
+        summary: plainSummary,
+        tags: Array.from(
+          new Set([
+            ...audit.toolsCalled.map((t) => t.replace(/^get_/, '').split('_')[0]),
+            ...(latestAuditIntel.scope.pincodes || []).slice(0, 2),
+          ]),
+        ).slice(0, 6),
+        geoScope: geographySummary,
+        keyword: latestAuditIntel.scope.approvedKeywordFilter || undefined,
+      });
+    }
+
     return {
       answer: answerMarkdown,
       answerMarkdown,
@@ -717,9 +884,9 @@ Omit dataTable or suggestedFilters if not helpful for the question.`;
         structured?.followUpQuestions && structured.followUpQuestions.length > 0
           ? structured.followUpQuestions
           : [
-              'Show my top white-space store opportunities',
-              'Which SKUs are dormant with zero sales in this window?',
-              'Break down revenue by pincode and check price leakage',
+              'Which retailers are selling my products below or above MRP?',
+              'Which areas or stores are low or out of stock on my SKUs?',
+              'Compare my pack-size MRP tiers against peer companies.',
             ],
       audit,
       dataSources: {
@@ -730,6 +897,9 @@ Omit dataTable or suggestedFilters if not helpful for the question.`;
         categoryStores: audit.categoryStores,
         benchmarkAvailable: audit.benchmarkAvailable,
       },
+      memoryCount: savedInsightId ? memoryCount + 1 : memoryCount,
+      memoryUsedCount: relevantMemory.length,
+      savedInsightId,
     };
   } catch (err) {
     if (err instanceof ManufacturerServiceError) throw err;

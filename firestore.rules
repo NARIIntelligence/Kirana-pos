@@ -1116,8 +1116,11 @@ service cloud.firestore {
           'unitsSold',
           'revenue',
           'mrpValue',
+          'priceDiscountValue',
           'billCount',
           'avgSellingPrice',
+          'minSellingPrice',
+          'maxSellingPrice',
           'updatedAt'
         ])
         && data.dateKey is string && data.dateKey.size() == 10
@@ -1139,13 +1142,17 @@ service cloud.firestore {
         && (data.unitsSold is int || data.unitsSold is float) && data.unitsSold >= 0
         && (data.revenue is int || data.revenue is float) && data.revenue >= 0
         && (data.mrpValue is int || data.mrpValue is float) && data.mrpValue >= 0
+        && (!('priceDiscountValue' in data) || (data.priceDiscountValue is int || data.priceDiscountValue is float))
         && (data.billCount is int || data.billCount is float) && data.billCount >= 0
         && (data.avgSellingPrice is int || data.avgSellingPrice is float) && data.avgSellingPrice >= 0
+        && (!('minSellingPrice' in data) || ((data.minSellingPrice is int || data.minSellingPrice is float) && data.minSellingPrice >= 0))
+        && (!('maxSellingPrice' in data) || ((data.maxSellingPrice is int || data.maxSellingPrice is float) && data.maxSellingPrice >= 0))
         && data.updatedAt is timestamp;
     }
 
     match /market_sales_daily/{docId} {
-      allow get: if isValidId(docId) && isSuperAdmin();
+      allow get: if isValidId(docId)
+        && (isSuperAdmin() || (isSignedIn() && (resource == null || existing().retailerUid == request.auth.uid)));
       allow list: if isSuperAdmin();
       allow create: if isSignedIn()
         && isValidId(docId)
@@ -1157,6 +1164,107 @@ service cloud.firestore {
         && isValidMarketSalesDaily(incoming())
         && incoming().updatedAt == request.time;
       allow delete: if isSuperAdmin();
+    }
+
+    // 6. Live retailer stock telemetry rollup (retailers write own global_product stock; ONLY super_admin reads directly — manufacturers query via server API scoped to approved keywords)
+    function isValidMarketStockCurrent(data) {
+      return data.keys().hasAll([
+          'retailerUid',
+          'shopName',
+          'shopCategory',
+          'state',
+          'city',
+          'pincode',
+          'barcode',
+          'productName',
+          'brand',
+          'companyName',
+          'category',
+          'subCategory',
+          'unit',
+          'mrp',
+          'stockQty',
+          'lowStockThreshold',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'retailerUid',
+          'shopName',
+          'shopCategory',
+          'state',
+          'city',
+          'pincode',
+          'barcode',
+          'productName',
+          'brand',
+          'companyName',
+          'category',
+          'subCategory',
+          'unit',
+          'mrp',
+          'sellingPrice',
+          'stockQty',
+          'lowStockThreshold',
+          'updatedAt'
+        ])
+        && data.retailerUid is string && data.retailerUid == request.auth.uid
+        && data.shopName is string && data.shopName.size() <= 120
+        && data.shopCategory is string && data.shopCategory.size() <= 60
+        && data.state is string && data.state.size() <= 80
+        && data.city is string && data.city.size() <= 80
+        && data.pincode is string && data.pincode.size() <= 12
+        && data.barcode is string && isValidBarcodeId(data.barcode)
+        && data.productName is string && data.productName.size() <= 160
+        && data.brand is string && data.brand.size() <= 100
+        && data.companyName is string && data.companyName.size() <= 160
+        && data.category is string && data.category.size() <= 100
+        && data.subCategory is string && data.subCategory.size() <= 120
+        && data.unit is string && data.unit.size() <= 32
+        && (data.mrp is int || data.mrp is float) && data.mrp >= 0
+        && (!('sellingPrice' in data) || ((data.sellingPrice is int || data.sellingPrice is float) && data.sellingPrice >= 0))
+        && (data.stockQty is int || data.stockQty is float)
+        && (data.lowStockThreshold is int || data.lowStockThreshold is float) && data.lowStockThreshold >= 0
+        && data.updatedAt is timestamp;
+    }
+
+    match /market_stock_current/{docId} {
+      allow get: if isValidId(docId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+      allow create: if isSignedIn()
+        && isValidId(docId)
+        && isValidMarketStockCurrent(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(docId)
+        && existing().retailerUid == request.auth.uid
+        && isValidMarketStockCurrent(incoming())
+        && incoming().retailerUid == existing().retailerUid
+        && incoming().barcode == existing().barcode
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'shopName',
+          'shopCategory',
+          'state',
+          'city',
+          'pincode',
+          'productName',
+          'brand',
+          'companyName',
+          'category',
+          'subCategory',
+          'unit',
+          'mrp',
+          'sellingPrice',
+          'stockQty',
+          'lowStockThreshold',
+          'updatedAt'
+        ]);
+      allow delete: if isSuperAdmin();
+    }
+
+    // 7. Continuous Manufacturer AI Memory (server Admin SDK only — strictly isolated per manufacturer UID)
+    match /manufacturer_ai_memory/{uid}/{document=**} {
+      allow read, write: if false;
     }
   }
 }

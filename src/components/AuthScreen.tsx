@@ -84,6 +84,7 @@ export function AuthScreen({
 
   useEffect(() => {
     setPortal(initialPortal);
+    savePendingPortal(initialPortal);
   }, [initialPortal]);
 
   useEffect(() => {

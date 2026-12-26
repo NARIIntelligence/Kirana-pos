@@ -1,3 +1,5 @@
+import { safeTimestampToMillis } from './timestamp';
+
 const inrFormatter = new Intl.NumberFormat('en-IN', {
   style: 'currency',
   currency: 'INR',
@@ -23,19 +25,22 @@ export function formatINR(value: number, compact = false): string {
 }
 
 export function todayISO(now = new Date()): string {
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, '0');
-  const day = String(now.getDate()).padStart(2, '0');
+  const safeDate = Number.isFinite(now.getTime()) ? now : new Date();
+  const year = safeDate.getFullYear();
+  const month = String(safeDate.getMonth() + 1).padStart(2, '0');
+  const day = String(safeDate.getDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
 }
 
 export function startOfMonthISO(now = new Date()): string {
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const safeDate = Number.isFinite(now.getTime()) ? now : new Date();
+  const year = safeDate.getFullYear();
+  const month = String(safeDate.getMonth() + 1).padStart(2, '0');
   return `${year}-${month}-01`;
 }
 
-export function formatDateTime(ms: number): string {
+export function formatDateTime(value: unknown): string {
+  const ms = safeTimestampToMillis(value);
   if (!ms) return '—';
   return new Intl.DateTimeFormat('en-IN', {
     day: '2-digit',
@@ -47,7 +52,9 @@ export function formatDateTime(ms: number): string {
   }).format(new Date(ms));
 }
 
-export function toDateKey(ms: number): string {
+export function toDateKey(value: unknown): string {
+  const ms = safeTimestampToMillis(value);
+  if (!ms) return todayISO(new Date());
   return todayISO(new Date(ms));
 }
 

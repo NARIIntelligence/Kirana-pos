@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Minus, Plus, Printer, ScanLine, Trash2 } from 'lucide-react';
+import { Camera, Minus, Plus, Printer, ScanLine, Trash2 } from 'lucide-react';
+import { CameraBarcodeScanner, ScanFeedback } from '../CameraBarcodeScanner';
 import { parseReadableFirestoreError } from '../../lib/firestoreErrors';
 import { saveSalesBillWithStockDeduction } from '../../lib/firestoreOps';
 import { MergedProduct, PaymentMode, SalesBill, SalesBillItem, UserProfile } from '../../types/models';
@@ -39,6 +40,12 @@ export function PosBillingTab({
   const [cart, setCart] = useState<SalesBillItem[]>([]);
   const [paymentMode, setPaymentMode] = useState<PaymentMode>('Cash');
   const [saving, setSaving] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const cartRef = useRef<SalesBillItem[]>([]);
+
+  useEffect(() => {
+    cartRef.current = cart;
+  }, [cart]);
 
   const totals = useMemo(() => computeSalesTotals(cart), [cart]);
 
@@ -88,6 +95,33 @@ export function PosBillingTab({
     onNotify('error', `Barcode "${raw}" not found in Global or Custom inventory.`);
     scannerRef.current?.select();
   };
+
+  const handleCameraScan = useCallback(
+    (code: string): ScanFeedback => {
+      const exact = mergedMap.get(code) || mergedMap.get(sanitizeBarcode(code));
+      if (!exact) {
+        onNotify('error', `Barcode "${code}" not found in Global or Custom inventory.`);
+        return {
+          status: 'not_found',
+          title: `Not found: ${code}`,
+          subtitle: 'Not in Global or Custom inventory',
+          barcode: code,
+        };
+      }
+      const nextCart = addOrIncrementCartItem(cartRef.current, exact, 1);
+      cartRef.current = nextCart;
+      setCart(nextCart);
+      const updatedLine = nextCart.find((item) => item.barcode === exact.barcode);
+      const nextQty = updatedLine?.qty ?? 1;
+      return {
+        status: 'ok',
+        title: `Added: ${exact.name}`,
+        subtitle: `Qty ${nextQty} · ${formatINR(exact.sellingPrice)}`,
+        barcode: exact.barcode,
+      };
+    },
+    [mergedMap, onNotify],
+  );
 
   const handleSaveAndPrint = useCallback(async () => {
     if (cart.length === 0 || saving) return;
@@ -153,6 +187,15 @@ export function PosBillingTab({
                 className="w-full h-12 pl-10 pr-4 text-sm font-medium bg-slate-50 border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/15 outline-none"
               />
             </div>
+            <button
+              type="button"
+              onClick={() => setCameraOpen(true)}
+              aria-label="Open camera barcode scanner"
+              className="h-12 px-4 text-sm font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <Camera className="w-4 h-4" />
+              Camera Scan
+            </button>
             <button
               type="submit"
               className="h-12 px-5 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
@@ -432,6 +475,18 @@ export function PosBillingTab({
           <span>Ctrl+P Save &amp; Print</span>
         </div>
       </aside>
+
+      <CameraBarcodeScanner
+        open={cameraOpen}
+        mode="continuous"
+        title="POS Camera Scanner"
+        subtitle="Scan items continuously to add to the current bill"
+        onScan={handleCameraScan}
+        onClose={() => {
+          setCameraOpen(false);
+          window.requestAnimationFrame(() => scannerRef.current?.focus());
+        }}
+      />
     </div>
   );
 }

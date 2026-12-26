@@ -4,6 +4,7 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  Camera,
   CheckCircle2,
   Download,
   Edit3,
@@ -16,20 +17,33 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { CameraBarcodeScanner } from '../CameraBarcodeScanner';
+import { ProductDetailsModal } from '../ProductDetailsModal';
 import { auth, db } from '../../lib/firebase';
 import { GlobalProduct, UserProfile } from '../../types/models';
 import { downloadEmptyCatalogTemplate, parseCatalogWorkbookFile } from '../../utils/excel';
 import { formatINR } from '../../utils/format';
 import { sanitizeBarcode } from '../../utils/inventory';
+import { buildProxyImageUrl, isProxyImageUrl } from '../../utils/manufacturerImageMask';
 import {
   getEffectiveApprovedKeywords,
   normalizeBrandList,
   normalizeKeywordList,
 } from '../../utils/manufacturerScope';
+import { exportSingleSheetXlsx } from '../../utils/manufacturerExcelExport';
+import { safeTimestampToMillis } from '../../utils/timestamp';
 
 export interface CatalogItemWithScope extends GlobalProduct {
   matchedKeyword: string;
+  updatedAt?: string | null;
   lastUpdatedByRole?: string;
+  storesStocking?: number;
+  totalUnitsOnShelf?: number;
+  avgRetailPrice?: number | null;
+  mrpRealizationPct?: number | null;
+  unitsSold30d?: number;
+  revenue30d?: number;
+  isDormant?: boolean;
 }
 
 interface CatalogApiResponse {
@@ -63,7 +77,9 @@ interface SkuFormState {
   mfgDate: string;
   expiryDate: string;
   shelfLife: string;
-  imageUrl: string;
+  replacementImageUrl: string;
+  existingProxyImageUrl: string;
+  removeImage: boolean;
   description: string;
   highlightsText: string;
 }
@@ -81,12 +97,15 @@ const EMPTY_FORM = (defaultBrand: string): SkuFormState => ({
   mfgDate: '',
   expiryDate: '',
   shelfLife: '',
-  imageUrl: '',
+  replacementImageUrl: '',
+  existingProxyImageUrl: '',
+  removeImage: false,
   description: '',
   highlightsText: '',
 });
 
-function formatSyncTime(ms: number): string {
+function formatSyncTime(value: unknown): string {
+  const ms = safeTimestampToMillis(value);
   if (!ms) return '—';
   try {
     return new Date(ms).toLocaleTimeString('en-IN', {
@@ -116,6 +135,7 @@ export function MyBrandsCatalogTab({
   );
 
   const [items, setItems] = useState<CatalogItemWithScope[]>([]);
+  const [cameraTarget, setCameraTarget] = useState<'search' | 'barcode' | null>(null);
   const [approvedKeywords, setApprovedKeywords] = useState<string[]>(fallbackKeywords);
   const [excludedKeywords, setExcludedKeywords] = useState<string[]>(
     normalizeKeywordList(profile.excludedKeywords),
@@ -133,6 +153,7 @@ export function MyBrandsCatalogTab({
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingBarcode, setEditingBarcode] = useState<string | null>(null);
+  const [detailProduct, setDetailProduct] = useState<CatalogItemWithScope | null>(null);
   const [form, setForm] = useState<SkuFormState>(() => EMPTY_FORM(assignedBrands[0] || ''));
   const [saving, setSaving] = useState(false);
 
@@ -250,7 +271,11 @@ export function MyBrandsCatalogTab({
     list.sort((a, b) => {
       if (sortKey === 'mrp') return (a.mrp - b.mrp) * mult;
       if (sortKey === 'basePrice') return (a.basePrice - b.basePrice) * mult;
-      if (sortKey === 'updatedAtMs') return ((a.updatedAtMs || 0) - (b.updatedAtMs || 0)) * mult;
+      if (sortKey === 'updatedAtMs') {
+        const aMs = safeTimestampToMillis(a.updatedAtMs || a.updatedAt);
+        const bMs = safeTimestampToMillis(b.updatedAtMs || b.updatedAt);
+        return (aMs - bMs) * mult;
+      }
       if (sortKey === 'brand') return a.brand.localeCompare(b.brand) * mult;
       return a.name.localeCompare(b.name) * mult;
     });
@@ -286,6 +311,7 @@ export function MyBrandsCatalogTab({
   };
 
   const openEditModal = (p: CatalogItemWithScope) => {
+    const hasAttachedImage = Boolean(p.imageUrl || (Array.isArray(p.images) && p.images.length > 0));
     setEditingBarcode(p.barcode);
     setForm({
       barcode: p.barcode,
@@ -300,7 +326,9 @@ export function MyBrandsCatalogTab({
       mfgDate: p.mfgDate || '',
       expiryDate: p.expiryDate || '',
       shelfLife: p.shelfLife || '',
-      imageUrl: p.imageUrl || '',
+      replacementImageUrl: '',
+      existingProxyImageUrl: hasAttachedImage ? buildProxyImageUrl(p.barcode, 0) : '',
+      removeImage: false,
       description: p.description || '',
       highlightsText: (p.highlights || []).join('\n'),
     });
@@ -330,6 +358,7 @@ export function MyBrandsCatalogTab({
       const user = auth.currentUser;
       if (!user) throw new Error('Session expired. Please sign in again.');
       const token = await user.getIdToken();
+      const explicitReplacement = form.replacementImageUrl.trim();
 
       const resp = await fetch('/api/manufacturer/catalog/save', {
         method: 'POST',
@@ -351,7 +380,11 @@ export function MyBrandsCatalogTab({
           mfgDate: form.mfgDate.trim(),
           expiryDate: form.expiryDate.trim(),
           shelfLife: form.shelfLife.trim() || undefined,
-          imageUrl: form.imageUrl.trim() || undefined,
+          imageUrl:
+            !form.removeImage && explicitReplacement && !isProxyImageUrl(explicitReplacement)
+              ? explicitReplacement
+              : undefined,
+          removeImage: form.removeImage || undefined,
           description: form.description.trim() || undefined,
           highlights: form.highlightsText
             .split('\n')
@@ -485,8 +518,17 @@ export function MyBrandsCatalogTab({
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               placeholder="Search SKU name, barcode, brand, pack size, or keyword..."
-              className="w-full h-9 pl-8 pr-3 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:border-indigo-700 outline-none"
+              className="w-full h-9 pl-8 pr-9 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:border-indigo-700 outline-none"
             />
+            <button
+              type="button"
+              onClick={() => setCameraTarget('search')}
+              aria-label="Scan barcode to search catalog"
+              title="Scan barcode with camera"
+              className="absolute right-1 top-1/2 -translate-y-1/2 p-1.5 text-slate-500 hover:text-indigo-700 hover:bg-indigo-50 rounded-md transition-colors"
+            >
+              <Camera className="w-3.5 h-3.5" />
+            </button>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -506,6 +548,55 @@ export function MyBrandsCatalogTab({
             >
               <Download className="w-3.5 h-3.5" />
               Template
+            </button>
+            <button
+              type="button"
+              disabled={filteredProducts.length === 0}
+              onClick={() => {
+                exportSingleSheetXlsx(
+                  'Global_Catalog_SKUs',
+                  [
+                    'Barcode',
+                    'Product Name',
+                    'Brand',
+                    'Company',
+                    'Category',
+                    'Pack Size',
+                    'Matched Keyword',
+                    'MRP (INR)',
+                    'Base Price (INR)',
+                    'Stores Stocking',
+                    'Shelf Units',
+                    'Avg Retail Price (INR)',
+                    'Price vs MRP (%)',
+                    '30D Units Sold',
+                    'Status',
+                  ],
+                  filteredProducts.map((c) => [
+                    c.barcode,
+                    c.name,
+                    c.brand,
+                    c.companyName || '',
+                    c.category,
+                    c.variantLabel || c.unit,
+                    c.matchedKeyword,
+                    c.mrp,
+                    c.basePrice,
+                    c.storesStocking ?? 0,
+                    c.totalUnitsOnShelf ?? 0,
+                    c.avgRetailPrice ?? '',
+                    c.mrpRealizationPct ?? '',
+                    c.unitsSold30d ?? 0,
+                    c.isDormant ? 'Dormant (0 Sales 30D)' : 'Active',
+                  ]),
+                  `quickbill_catalog_adoption_${new Date().toISOString().slice(0, 10)}.xlsx`,
+                );
+                onNotify('success', 'Exported Global Catalog & Adoption sheet (.xlsx).');
+              }}
+              className="h-9 px-3 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Export Excel
             </button>
             <input
               ref={fileRef}
@@ -652,6 +743,8 @@ export function MyBrandsCatalogTab({
                     Base Price {renderSortIcon('basePrice')}
                   </button>
                 </th>
+                <th className="py-2.5 px-3 text-right">Shelf Adoption</th>
+                <th className="py-2.5 px-3 text-right">30D Retail &amp; Sales</th>
                 <th className="py-2.5 px-3 text-right">
                   <button
                     type="button"
@@ -667,13 +760,13 @@ export function MyBrandsCatalogTab({
             <tbody className="divide-y divide-slate-100 text-xs">
               {loading ? (
                 <tr>
-                  <td colSpan={9} className="py-14 text-center text-slate-500">
+                  <td colSpan={11} className="py-14 text-center text-slate-500">
                     Syncing your keyword-scoped Global Catalog...
                   </td>
                 </tr>
               ) : filteredProducts.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="py-14 px-4 text-center">
+                  <td colSpan={11} className="py-14 px-4 text-center">
                     <Package className="w-6 h-6 text-slate-400 mx-auto" />
                     <p className="mt-2 text-sm font-semibold text-slate-800">
                       {items.length === 0
@@ -687,22 +780,34 @@ export function MyBrandsCatalogTab({
                   </td>
                 </tr>
               ) : (
-                filteredProducts.map((p) => (
+                filteredProducts.map((p) => {
+                  const proxyThumb =
+                    p.imageUrl || (Array.isArray(p.images) && p.images.length > 0)
+                      ? buildProxyImageUrl(p.barcode, 0)
+                      : '';
+                  return (
                   <tr key={p.barcode} className="hover:bg-slate-50/80 transition-colors">
                     <td className="py-2.5 px-4">
-                      <div className="flex items-center gap-2.5">
-                        {p.imageUrl ? (
+                      <button
+                        type="button"
+                        onClick={() => setDetailProduct(p)}
+                        className="flex items-center gap-2.5 text-left group"
+                      >
+                        {proxyThumb ? (
                           <img
-                            src={p.imageUrl}
+                            src={proxyThumb}
                             alt=""
+                            loading="lazy"
                             className="w-9 h-9 rounded-md object-contain border border-slate-200 bg-white shrink-0"
                           />
                         ) : (
-                          <div className="w-9 h-9 rounded-md bg-slate-100 border border-slate-200 shrink-0" />
+                          <div className="w-9 h-9 rounded-md bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-400 shrink-0">
+                            <Package className="w-4 h-4" />
+                          </div>
                         )}
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="font-semibold text-slate-900 truncate max-w-[260px]">
+                            <span className="font-semibold text-slate-900 group-hover:text-indigo-700 truncate max-w-[260px]">
                               {p.name}
                             </span>
                             {p.lastUpdatedByRole === 'super_admin' && (
@@ -718,7 +823,7 @@ export function MyBrandsCatalogTab({
                             </div>
                           )}
                         </div>
-                      </div>
+                      </button>
                     </td>
                     <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600 whitespace-nowrap">
                       {p.barcode}
@@ -741,13 +846,57 @@ export function MyBrandsCatalogTab({
                     <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600 whitespace-nowrap">
                       {formatINR(p.basePrice)}
                     </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                      <div className="font-semibold text-slate-900">
+                        {p.storesStocking ?? 0} stores
+                      </div>
+                      <div className="text-[10px] text-slate-500">
+                        {(p.totalUnitsOnShelf ?? 0).toLocaleString('en-IN')} units
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                      {p.avgRetailPrice !== null && p.avgRetailPrice !== undefined ? (
+                        <div>
+                          <span className="font-semibold text-slate-900">
+                            {formatINR(p.avgRetailPrice)}
+                          </span>
+                          {p.mrpRealizationPct !== null && p.mrpRealizationPct !== undefined && (
+                            <span
+                              className={`ml-1 text-[10px] ${
+                                p.mrpRealizationPct < 99.5
+                                  ? 'text-rose-700'
+                                  : p.mrpRealizationPct > 100.5
+                                    ? 'text-amber-700'
+                                    : 'text-emerald-700'
+                              }`}
+                            >
+                              ({p.mrpRealizationPct.toFixed(0)}%)
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="text-slate-400">—</div>
+                      )}
+                      <div className="text-[10px]">
+                        {p.isDormant || (p.unitsSold30d ?? 0) === 0 ? (
+                          <span className="text-amber-700 font-semibold">Dormant · 0 sales</span>
+                        ) : (
+                          <span className="text-slate-500">
+                            {Math.round(p.unitsSold30d ?? 0).toLocaleString('en-IN')} u sold
+                          </span>
+                        )}
+                      </div>
+                    </td>
                     <td className="py-2.5 px-3 text-right text-[11px] tabular-nums text-slate-500 whitespace-nowrap">
-                      {p.updatedAtMs
-                        ? new Date(p.updatedAtMs).toLocaleDateString('en-IN', {
-                            day: '2-digit',
-                            month: 'short',
-                          })
-                        : '—'}
+                      {(() => {
+                        const ms = safeTimestampToMillis(p.updatedAtMs || p.updatedAt);
+                        return ms
+                          ? new Date(ms).toLocaleDateString('en-IN', {
+                              day: '2-digit',
+                              month: 'short',
+                            })
+                          : '—';
+                      })()}
                     </td>
                     <td className="py-2.5 px-4 text-right whitespace-nowrap">
                       <button
@@ -760,7 +909,8 @@ export function MyBrandsCatalogTab({
                       </button>
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -790,14 +940,27 @@ export function MyBrandsCatalogTab({
                   <label className="block text-xs font-medium text-slate-700 mb-1">
                     Barcode / EAN *
                   </label>
-                  <input
-                    type="text"
-                    required
-                    disabled={Boolean(editingBarcode)}
-                    value={form.barcode}
-                    onChange={(e) => setForm((p) => ({ ...p, barcode: e.target.value }))}
-                    className="w-full h-9 px-3 font-mono text-xs border border-slate-300 rounded-lg disabled:bg-slate-100 outline-none focus:border-indigo-700"
-                  />
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      required
+                      disabled={Boolean(editingBarcode)}
+                      value={form.barcode}
+                      onChange={(e) => setForm((p) => ({ ...p, barcode: e.target.value }))}
+                      className="w-full h-9 px-3 font-mono text-xs border border-slate-300 rounded-lg disabled:bg-slate-100 outline-none focus:border-indigo-700"
+                    />
+                    {!editingBarcode && (
+                      <button
+                        type="button"
+                        onClick={() => setCameraTarget('barcode')}
+                        aria-label="Scan barcode for new SKU"
+                        title="Scan barcode with camera"
+                        className="h-9 w-9 shrink-0 inline-flex items-center justify-center rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100 transition-colors"
+                      >
+                        <Camera className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
@@ -928,16 +1091,94 @@ export function MyBrandsCatalogTab({
                     className="w-full h-9 px-3 text-xs border border-slate-300 rounded-lg outline-none focus:border-indigo-700"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Image URL (https://)
-                  </label>
-                  <input
-                    type="url"
-                    value={form.imageUrl}
-                    onChange={(e) => setForm((p) => ({ ...p, imageUrl: e.target.value }))}
-                    className="w-full h-9 px-3 text-xs border border-slate-300 rounded-lg outline-none focus:border-indigo-700"
-                  />
+                <div className="sm:col-span-2 p-3 rounded-lg border border-slate-200 bg-slate-50/70 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-800">Product Image</span>
+                    {form.existingProxyImageUrl && !form.removeImage && (
+                      <div className="flex items-center gap-2">
+                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Product image attached
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setForm((p) => ({
+                              ...p,
+                              removeImage: true,
+                              replacementImageUrl: '',
+                            }))
+                          }
+                          className="text-[11px] font-medium text-rose-700 hover:underline"
+                        >
+                          Remove Image
+                        </button>
+                      </div>
+                    )}
+                    {form.existingProxyImageUrl && form.removeImage && (
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] font-medium text-rose-700">
+                          Existing image will be removed on save
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setForm((p) => ({ ...p, removeImage: false }))}
+                          className="text-[11px] font-medium text-indigo-700 hover:underline"
+                        >
+                          Keep existing photo
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-start gap-3">
+                    {!form.removeImage &&
+                    (form.replacementImageUrl.trim().startsWith('https://') ||
+                      form.replacementImageUrl.trim().startsWith('data:image/') ||
+                      form.existingProxyImageUrl) ? (
+                      <img
+                        src={
+                          form.replacementImageUrl.trim().startsWith('https://') ||
+                          form.replacementImageUrl.trim().startsWith('data:image/')
+                            ? form.replacementImageUrl.trim()
+                            : form.existingProxyImageUrl
+                        }
+                        alt={form.name || 'Product thumbnail'}
+                        className="w-14 h-14 rounded-lg border border-slate-200 bg-white object-contain p-1 shrink-0"
+                      />
+                    ) : (
+                      <div className="w-14 h-14 rounded-lg border border-dashed border-slate-300 bg-white flex items-center justify-center text-slate-400 shrink-0">
+                        <Package className="w-5 h-5" />
+                      </div>
+                    )}
+
+                    <div className="flex-1 min-w-0">
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        {editingBarcode
+                          ? 'Replace Image URL (optional)'
+                          : 'Add Image URL (optional)'}
+                      </label>
+                      <input
+                        type="url"
+                        disabled={form.removeImage}
+                        value={form.replacementImageUrl}
+                        onChange={(e) =>
+                          setForm((p) => ({ ...p, replacementImageUrl: e.target.value }))
+                        }
+                        placeholder={
+                          editingBarcode
+                            ? 'Paste your official brand image link to replace current photo'
+                            : 'Paste your official brand image URL (https://)'
+                        }
+                        className="w-full h-9 px-3 text-xs bg-white border border-slate-300 rounded-lg disabled:bg-slate-100 outline-none focus:border-indigo-700"
+                      />
+                      {editingBarcode && form.existingProxyImageUrl && !form.removeImage && (
+                        <p className="mt-1 text-[11px] text-slate-500">
+                          Leave blank to keep the current product image unchanged.
+                        </p>
+                      )}
+                    </div>
+                  </div>
                 </div>
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-medium text-slate-700 mb-1">
@@ -983,6 +1224,31 @@ export function MyBrandsCatalogTab({
           </div>
         </div>
       )}
+
+      <ProductDetailsModal
+        product={detailProduct}
+        maskThirdPartyUrls
+        onClose={() => setDetailProduct(null)}
+      />
+
+      <CameraBarcodeScanner
+        open={cameraTarget !== null}
+        mode="single"
+        title={cameraTarget === 'search' ? 'Scan to Search Catalog' : 'Scan SKU Barcode'}
+        onScan={(code) => {
+          if (cameraTarget === 'search') {
+            setSearchTerm(code);
+          } else if (cameraTarget === 'barcode') {
+            setForm((p) => ({ ...p, barcode: code }));
+          }
+          return {
+            status: 'ok',
+            title: `Scanned: ${code}`,
+            barcode: code,
+          };
+        }}
+        onClose={() => setCameraTarget(null)}
+      />
     </div>
   );
 }

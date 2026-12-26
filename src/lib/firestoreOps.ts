@@ -79,17 +79,13 @@ import {
 } from '../utils/subscription';
 import { db } from './firebase';
 import { handleFirestoreError, OperationType } from './firestoreErrors';
+import { safeTimestampToMillis } from '../utils/timestamp';
 
 const BOOTSTRAPPED_ADMIN_EMAIL = 'houseofnari797@gmail.com';
 const MAX_BATCH_SIZE = 400;
 
 export function timestampToMs(value: unknown): number {
-  if (value instanceof Timestamp) return value.toMillis();
-  if (typeof value === 'object' && value !== null && 'seconds' in value) {
-    const sec = Number((value as { seconds?: unknown }).seconds ?? 0);
-    return Number.isFinite(sec) ? sec * 1000 : 0;
-  }
-  return 0;
+  return safeTimestampToMillis(value);
 }
 
 export function mapUserProfileData(uid: string, d: Record<string, unknown>): UserProfile {
@@ -891,20 +887,90 @@ export async function batchQuickUpdateGlobalProducts(
 // Retailer: Overrides & Custom Products
 // ---------------------------------------------------------------------------
 
+type RetailerStockMeta = Pick<UserProfile, 'shopName' | 'shopCategory' | 'state' | 'city' | 'pincode'>;
+
+function upsertMarketStockToBatch(
+  uid: string,
+  batch: ReturnType<typeof writeBatch>,
+  product: MergedProduct,
+  nextStock: number,
+  retailerMeta?: RetailerStockMeta,
+  sellingPriceOverride?: number,
+  lowStockThreshold = 5,
+): void {
+  if (product.source === 'custom') return;
+  const barcode = sanitizeBarcode(product.barcode);
+  if (!barcode || !uid) return;
+  const docId = `${uid}_${barcode}`.slice(0, 128);
+  const pincode = normalizePincode(retailerMeta?.pincode || '');
+  const state = clampText(resolveRetailerState(retailerMeta?.state, pincode), FIELD_LIMITS.STATE_MAX);
+  const companyName = clampText(
+    product.companyName || extractCompanyName(product.attributes) || '',
+    FIELD_LIMITS.COMPANY_MAX,
+  );
+  const safeShopName = clampText(
+    (retailerMeta?.shopName ?? '').trim() || 'Retail Store',
+    FIELD_LIMITS.SHOP_NAME_MAX,
+  ) || 'Retail Store';
+  const safeMrp = round2(Math.max(0, Number(product.mrp) || 0));
+  const rawSelling =
+    sellingPriceOverride !== undefined && Number.isFinite(Number(sellingPriceOverride))
+      ? Number(sellingPriceOverride)
+      : Number.isFinite(Number(product.sellingPrice)) && Number(product.sellingPrice) >= 0
+        ? Number(product.sellingPrice)
+        : safeMrp;
+  const safeSellingPrice = round2(Math.max(0, rawSelling));
+  const safeStock = round2(Number.isFinite(Number(nextStock)) ? Number(nextStock) : 0);
+  const safeThreshold = round2(Math.max(0, Number(lowStockThreshold) || 5));
+
+  batch.set(doc(db, 'market_stock_current', docId), {
+    retailerUid: uid,
+    shopName: safeShopName,
+    shopCategory: clampText(retailerMeta?.shopCategory || '', 60),
+    state,
+    city: clampText(retailerMeta?.city || '', FIELD_LIMITS.CITY_MAX),
+    pincode,
+    barcode,
+    productName: clampText(product.name || barcode, FIELD_LIMITS.NAME_MAX),
+    brand: clampText(product.brand || '', FIELD_LIMITS.BRAND_MAX),
+    companyName,
+    category: clampText(product.category || '', FIELD_LIMITS.CATEGORY_MAX),
+    subCategory: clampText(product.subCategory || '', FIELD_LIMITS.SUBCATEGORY_MAX),
+    unit: clampText(product.unit || 'pcs', FIELD_LIMITS.UNIT_MAX) || 'pcs',
+    mrp: safeMrp,
+    sellingPrice: safeSellingPrice,
+    stockQty: safeStock,
+    lowStockThreshold: safeThreshold,
+    updatedAt: serverTimestamp(),
+  });
+}
+
 export async function saveRetailerOverride(
   uid: string,
   override: Omit<RetailerOverride, 'updatedAtMs'>,
+  product?: MergedProduct,
+  retailerMeta?: RetailerStockMeta,
 ): Promise<void> {
   const barcode = sanitizeBarcode(override.barcode);
+  const nextStock = round2(override.stockQty);
+  const safeSellingPrice = round2(Math.max(0, override.sellingPrice));
   const path = `retailers/${uid}/overrides/${barcode}`;
   try {
-    await setDoc(doc(db, 'retailers', uid, 'overrides', barcode), {
+    const overridePayload = {
       barcode,
-      sellingPrice: round2(Math.max(0, override.sellingPrice)),
+      sellingPrice: safeSellingPrice,
       wholesaleCost: round2(Math.max(0, override.wholesaleCost)),
-      stockQty: round2(override.stockQty),
+      stockQty: nextStock,
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (product && product.source !== 'custom') {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'retailers', uid, 'overrides', barcode), overridePayload);
+      upsertMarketStockToBatch(uid, batch, product, nextStock, retailerMeta, safeSellingPrice);
+      await batch.commit();
+    } else {
+      await setDoc(doc(db, 'retailers', uid, 'overrides', barcode), overridePayload);
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -1000,10 +1066,32 @@ export async function saveSalesBillWithStockDeduction(
   const state = clampText(resolveRetailerState(retailerMeta?.state, pincode), FIELD_LIMITS.STATE_MAX);
   const city = clampText(retailerMeta?.city || '', FIELD_LIMITS.CITY_MAX);
 
+  // Best-effort read of today's existing rollups so min/max/weighted avg billed price stay exact
+  const existingRollups = new Map<string, Record<string, unknown>>();
+  await Promise.all(
+    sanitizedItems.map(async (line) => {
+      const product = catalog.get(line.barcode);
+      if (!product || product.source === 'custom') return;
+      const rollupId = `${dateKey}_${uid}_${product.barcode}`.slice(0, 128);
+      if (existingRollups.has(rollupId)) return;
+      try {
+        const snap = await getDoc(doc(db, 'market_sales_daily', rollupId));
+        if (snap.exists()) {
+          existingRollups.set(rollupId, snap.data() as Record<string, unknown>);
+        }
+      } catch {
+        // Non-fatal offline/permission fallback uses atomic increment below
+      }
+    }),
+  );
+
   for (const line of sanitizedItems) {
     const product = catalog.get(line.barcode);
     if (!product) continue;
     const nextStock = round2(product.stockQty - line.qty);
+    const listedSellingPrice = round2(
+      Math.max(0, product.sellingPrice >= 0 ? product.sellingPrice : line.sellingPrice),
+    );
 
     if (product.source === 'custom') {
       batch.set(doc(db, 'retailers', uid, 'custom_products', product.barcode), {
@@ -1023,7 +1111,7 @@ export async function saveSalesBillWithStockDeduction(
     } else {
       batch.set(doc(db, 'retailers', uid, 'overrides', product.barcode), {
         barcode: product.barcode,
-        sellingPrice: product.sellingPrice,
+        sellingPrice: listedSellingPrice,
         wholesaleCost: product.wholesaleCost,
         stockQty: nextStock,
         updatedAt: serverTimestamp(),
@@ -1034,6 +1122,44 @@ export async function saveSalesBillWithStockDeduction(
         product.companyName || extractCompanyName(product.attributes) || '',
         FIELD_LIMITS.COMPANY_MAX,
       );
+      const safeMrp = round2(Math.max(0, line.mrp || product.mrp));
+      const lineMrpValue = round2(Math.max(0, safeMrp * line.qty));
+      const lineDiscountValue = round2(lineMrpValue - line.lineTotal);
+      const billedPrice = round2(Math.max(0, line.sellingPrice));
+
+      const prevRollup = existingRollups.get(rollupId);
+      let avgSellingPrice = billedPrice;
+      let minSellingPrice = billedPrice;
+      let maxSellingPrice = billedPrice;
+
+      if (prevRollup) {
+        const prevUnits = Math.max(0, Number(prevRollup.unitsSold ?? 0));
+        const prevRev = Math.max(0, Number(prevRollup.revenue ?? 0));
+        const prevMin = Number(prevRollup.minSellingPrice ?? prevRollup.avgSellingPrice ?? 0);
+        const prevMax = Number(prevRollup.maxSellingPrice ?? prevRollup.avgSellingPrice ?? 0);
+        const totalUnits = prevUnits + line.qty;
+        avgSellingPrice = totalUnits > 0 ? round2((prevRev + line.lineTotal) / totalUnits) : billedPrice;
+        minSellingPrice = prevMin > 0 ? round2(Math.min(prevMin, billedPrice)) : billedPrice;
+        maxSellingPrice = round2(Math.max(prevMax > 0 ? prevMax : billedPrice, billedPrice));
+        // Keep in-memory copy updated if same barcode appears twice on the same bill
+        existingRollups.set(rollupId, {
+          ...prevRollup,
+          unitsSold: totalUnits,
+          revenue: prevRev + line.lineTotal,
+          minSellingPrice,
+          maxSellingPrice,
+          avgSellingPrice,
+        });
+      } else {
+        existingRollups.set(rollupId, {
+          unitsSold: line.qty,
+          revenue: line.lineTotal,
+          minSellingPrice,
+          maxSellingPrice,
+          avgSellingPrice,
+        });
+      }
+
       batch.set(
         doc(db, 'market_sales_daily', rollupId),
         {
@@ -1052,16 +1178,21 @@ export async function saveSalesBillWithStockDeduction(
           category: clampText(product.category, FIELD_LIMITS.CATEGORY_MAX),
           subCategory: clampText(product.subCategory || '', FIELD_LIMITS.SUBCATEGORY_MAX),
           unit: clampText(product.unit || 'pcs', FIELD_LIMITS.UNIT_MAX) || 'pcs',
-          mrp: round2(Math.max(0, line.mrp || product.mrp)),
+          mrp: safeMrp,
           unitsSold: increment(line.qty),
           revenue: increment(line.lineTotal),
-          mrpValue: increment(round2(Math.max(0, (line.mrp || product.mrp) * line.qty))),
+          mrpValue: increment(lineMrpValue),
+          priceDiscountValue: increment(lineDiscountValue),
           billCount: increment(1),
-          avgSellingPrice: round2(Math.max(0, line.sellingPrice)),
+          avgSellingPrice,
+          minSellingPrice,
+          maxSellingPrice,
           updatedAt: serverTimestamp(),
         },
         { merge: true },
       );
+
+      upsertMarketStockToBatch(uid, batch, product, nextStock, retailerMeta, listedSellingPrice);
     }
   }
 
@@ -1101,6 +1232,7 @@ function applyWholesaleStockDeltasToBatch(
   previousItems: WholesaleBillItem[],
   nextItems: WholesaleBillItem[],
   catalog: Map<string, MergedProduct>,
+  retailerMeta?: RetailerStockMeta,
 ): void {
   const deltas = computeWholesaleStockDeltas(previousItems, nextItems);
 
@@ -1135,6 +1267,7 @@ function applyWholesaleStockDeltasToBatch(
         stockQty: nextStock,
         updatedAt: serverTimestamp(),
       });
+      upsertMarketStockToBatch(uid, batch, product, nextStock, retailerMeta, product.sellingPrice);
     }
   }
 }
@@ -1150,6 +1283,7 @@ export async function saveWholesaleBillWithStockSync(
   },
   previousBill: WholesaleBill | null,
   catalog: Map<string, MergedProduct>,
+  retailerMeta?: RetailerStockMeta,
 ): Promise<void> {
   const supplierName = clampText(payload.supplierName, FIELD_LIMITS.SUPPLIER_MAX);
   if (!supplierName) throw new Error('Supplier name is required.');
@@ -1200,6 +1334,7 @@ export async function saveWholesaleBillWithStockSync(
     previousBill ? previousBill.items : [],
     sanitizedItems,
     catalog,
+    retailerMeta,
   );
 
   try {
@@ -1213,10 +1348,11 @@ export async function deleteWholesaleBillWithStockSync(
   uid: string,
   bill: WholesaleBill,
   catalog: Map<string, MergedProduct>,
+  retailerMeta?: RetailerStockMeta,
 ): Promise<void> {
   const batch = writeBatch(db);
   batch.delete(doc(db, 'retailers', uid, 'wholesale_bills', bill.id));
-  applyWholesaleStockDeltasToBatch(uid, batch, bill.items, [], catalog);
+  applyWholesaleStockDeltasToBatch(uid, batch, bill.items, [], catalog, retailerMeta);
   try {
     await batch.commit();
   } catch (error) {

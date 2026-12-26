@@ -27,11 +27,20 @@ function AppShell() {
   );
   const [unauthView, setUnauthView] = useState<'landing' | 'partner' | 'manufacturer' | 'auth'>(() => {
     try {
-      if (window.location.hash === '#for-manufacturers') return 'manufacturer';
+      const h = window.location.hash;
+      if (h === '#for-manufacturers' || h === '#manufacturer-onboard') return 'manufacturer';
     } catch {
       // Ignore
     }
     return 'landing';
+  });
+  const [manufacturerScrollTarget, setManufacturerScrollTarget] = useState<'onboard' | null>(() => {
+    try {
+      if (window.location.hash === '#manufacturer-onboard') return 'onboard';
+    } catch {
+      // Ignore
+    }
+    return null;
   });
   const [authInitialPortal, setAuthInitialPortal] = useState<AuthPortal>('retailer');
   const [authInitialMode, setAuthInitialMode] = useState<'signin' | 'signup'>('signin');
@@ -53,12 +62,17 @@ function AppShell() {
     }
   }, []);
 
-  // Support in-tab hash navigation to #for-manufacturers
+  // Support in-tab hash navigation to #for-manufacturers and #manufacturer-onboard
   useEffect(() => {
     const onHashChange = () => {
-      if (window.location.hash === '#for-manufacturers') {
+      const h = window.location.hash;
+      if (h === '#for-manufacturers') {
+        setManufacturerScrollTarget(null);
         setUnauthView('manufacturer');
         window.scrollTo({ top: 0, behavior: 'auto' });
+      } else if (h === '#manufacturer-onboard') {
+        setManufacturerScrollTarget('onboard');
+        setUnauthView('manufacturer');
       }
     };
     window.addEventListener('hashchange', onHashChange);
@@ -93,21 +107,32 @@ function AppShell() {
     window.scrollTo({ top: 0, behavior: 'auto' });
   }, [authState]);
 
-  const openManufacturerLanding = useCallback(() => {
-    authState.clearError();
-    try {
-      window.history.replaceState(null, '', '#for-manufacturers');
-    } catch {
-      // Ignore
-    }
-    setUnauthView('manufacturer');
-    window.scrollTo({ top: 0, behavior: 'auto' });
-  }, [authState]);
+  const openManufacturerLanding = useCallback(
+    (scrollToOnboard = false) => {
+      authState.clearError();
+      const targetHash = scrollToOnboard ? '#manufacturer-onboard' : '#for-manufacturers';
+      try {
+        window.history.replaceState(null, '', targetHash);
+      } catch {
+        // Ignore
+      }
+      setManufacturerScrollTarget(scrollToOnboard ? 'onboard' : null);
+      setUnauthView('manufacturer');
+      if (!scrollToOnboard) {
+        window.scrollTo({ top: 0, behavior: 'auto' });
+      }
+    },
+    [authState],
+  );
 
   const handleBackToHome = useCallback(() => {
     authState.clearError();
+    setManufacturerScrollTarget(null);
     try {
-      if (window.location.hash === '#for-manufacturers') {
+      if (
+        window.location.hash === '#for-manufacturers' ||
+        window.location.hash === '#manufacturer-onboard'
+      ) {
         window.history.replaceState(null, '', window.location.pathname + window.location.search);
       }
     } catch {
@@ -145,6 +170,7 @@ function AppShell() {
           <LandingPage
             onOpenAuth={(mode) => openAuth(mode, 'retailer')}
             onOpenPartnerProgram={openPartnerProgram}
+            onOpenPartnerAuth={(mode) => openAuth(mode, 'reseller')}
             onOpenManufacturerPortal={(mode) => openAuth(mode, 'manufacturer')}
             onOpenManufacturerLanding={openManufacturerLanding}
           />
@@ -153,12 +179,17 @@ function AppShell() {
           <ManufacturerLandingPage
             onBackHome={handleBackToHome}
             onOpenAuth={(mode) => openAuth(mode, 'manufacturer')}
+            onOpenRetailerAuth={(mode) => openAuth(mode, 'retailer')}
+            onOpenPartnerAuth={(mode) => openAuth(mode, 'reseller')}
+            initialScrollTarget={manufacturerScrollTarget}
           />
         )}
         {unauthView === 'partner' && (
           <ResellerLandingPage
             onOpenResellerAuth={(mode) => openAuth(mode, 'reseller')}
             onBackToRetailer={handleBackToHome}
+            onOpenRetailerAuth={(mode) => openAuth(mode, 'retailer')}
+            onOpenManufacturerPortal={(mode) => openAuth(mode, 'manufacturer')}
           />
         )}
         {unauthView === 'auth' && (

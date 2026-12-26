@@ -2,17 +2,14 @@ import dns from 'node:dns/promises';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import sharp from 'sharp';
-import { createWorker, PSM } from 'tesseract.js';
 import type { Worker } from 'tesseract.js';
-import { prepareZXingModule, readBarcodes } from 'zxing-wasm/reader';
 import type { OcrBarcodeResult } from '../src/types/models.ts';
 import {
   extractOcrBarcodeCandidates,
   normalizeDecodedBarcode,
 } from '../src/utils/barcodeValidator.ts';
 import { isSafeExternalHttpsUrl } from '../src/utils/blinkitNormalizer.ts';
-import { TtlCache } from './ttlCache.ts';
+import { KeyedTtlCache } from './ttlCache.ts';
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const IMAGE_FETCH_TIMEOUT_MS = 4000;
@@ -29,29 +26,56 @@ const CACHE_TTL_MS = 10 * 60 * 1000;
 const CACHE_MAX_ENTRIES = 500;
 
 // Short-TTL caches (10 min, max 500 entries) keyed by image URL
-const fastScanCache = new TtlCache<string | null>(CACHE_TTL_MS, CACHE_MAX_ENTRIES);
-const ocrImageCache = new TtlCache<string[]>(CACHE_TTL_MS, CACHE_MAX_ENTRIES);
+const fastScanCache = new KeyedTtlCache<string | null>(CACHE_TTL_MS, CACHE_MAX_ENTRIES);
+const ocrImageCache = new KeyedTtlCache<string[]>(CACHE_TTL_MS, CACHE_MAX_ENTRIES);
 
-let zxingInitialized = false;
+type SharpFactory = typeof import('sharp').default;
+type TesseractModule = typeof import('tesseract.js');
+type ZXingReaderModule = typeof import('zxing-wasm/reader');
 
-async function ensureZXingInitialized(): Promise<void> {
-  if (zxingInitialized) return;
-  const wasmPath = path.resolve(
-    process.cwd(),
-    'node_modules/zxing-wasm/dist/reader/zxing_reader.wasm',
-  );
-  const wasmBuffer = fs.readFileSync(wasmPath);
-  const wasmBinary = wasmBuffer.buffer.slice(
-    wasmBuffer.byteOffset,
-    wasmBuffer.byteOffset + wasmBuffer.byteLength,
-  );
-  await prepareZXingModule({
-    overrides: {
-      wasmBinary,
-    },
-    fireImmediately: true,
-  });
-  zxingInitialized = true;
+let sharpFactoryPromise: Promise<SharpFactory> | null = null;
+async function getSharp(): Promise<SharpFactory> {
+  if (!sharpFactoryPromise) {
+    sharpFactoryPromise = import('sharp').then((m) => m.default);
+  }
+  return sharpFactoryPromise;
+}
+
+let tesseractModulePromise: Promise<TesseractModule> | null = null;
+async function getTesseract(): Promise<TesseractModule> {
+  if (!tesseractModulePromise) {
+    tesseractModulePromise = import('tesseract.js');
+  }
+  return tesseractModulePromise;
+}
+
+let zxingModulePromise: Promise<ZXingReaderModule> | null = null;
+async function ensureZXingInitialized(): Promise<ZXingReaderModule> {
+  if (!zxingModulePromise) {
+    zxingModulePromise = (async () => {
+      const zxing = await import('zxing-wasm/reader');
+      const wasmPath = path.resolve(
+        process.cwd(),
+        'node_modules/zxing-wasm/dist/reader/zxing_reader.wasm',
+      );
+      const wasmBuffer = fs.readFileSync(wasmPath);
+      const wasmBinary = wasmBuffer.buffer.slice(
+        wasmBuffer.byteOffset,
+        wasmBuffer.byteOffset + wasmBuffer.byteLength,
+      );
+      await zxing.prepareZXingModule({
+        overrides: {
+          wasmBinary,
+        },
+        fireImmediately: true,
+      });
+      return zxing;
+    })().catch((err) => {
+      zxingModulePromise = null;
+      throw err;
+    });
+  }
+  return zxingModulePromise;
 }
 
 // Reusable singleton Tesseract worker pool (lazily initialized, max 2 workers, never terminated per request)
@@ -64,6 +88,7 @@ const OCR_MIN_DIMENSION = 48;
 const OCR_MAX_ASPECT_RATIO = 12;
 
 async function createConfiguredWorker(): Promise<Worker> {
+  const { createWorker, PSM } = await getTesseract();
   const worker = await createWorker('eng');
   await worker.setParameters({
     tessedit_char_whitelist: '0123456789 ',
@@ -214,7 +239,8 @@ export async function fetchPublicImageBuffer(rawUrl: string): Promise<Buffer | n
 
 async function scanWithZXing(imageBytes: Uint8Array): Promise<string | null> {
   try {
-    const results = await readBarcodes(imageBytes, {
+    const zxing = await ensureZXingInitialized();
+    const results = await zxing.readBarcodes(imageBytes, {
       formats: ['EAN13', 'EAN8', 'UPCA', 'UPCE'],
       tryHarder: true,
       tryRotate: false,
@@ -240,6 +266,7 @@ async function fastScanSingleImage(url: string, buffer: Buffer): Promise<string 
   const cached = fastScanCache.get(url);
   if (cached !== undefined) return cached;
 
+  const sharp = await getSharp();
   await ensureZXingInitialized();
 
   let baseBuffer: Buffer = buffer;
@@ -300,6 +327,7 @@ async function preprocessForOcr(
   buffer: Buffer,
   angle: number,
 ): Promise<PreprocessedOcrImage | null> {
+  const sharp = await getSharp();
   // Step 1: EXIF auto-orient + remove alpha transparency against solid white
   const oriented = await sharp(buffer)
     .rotate()
@@ -407,6 +435,7 @@ async function recognizeDigitsWithBudget(
       height: prepared.height,
     };
 
+    const { PSM } = await getTesseract();
     const candidates = await withOcrWorker(async (worker) => {
       if (Date.now() >= deadlineMs) return [] as string[];
       await worker.setParameters({

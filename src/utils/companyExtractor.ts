@@ -19,10 +19,19 @@ const PLACEHOLDER_COMPANY_PATTERN =
   /^(?:n\/?a|none|null|unknown|-+|na|not\s+available|refer\s+(?:pack|packaging)|see\s+(?:pack|packaging)|as\s+(?:mentioned|printed)\s+on\s+pack)$/i;
 
 /**
- * Normalizes a text string for matching (lowercase, remove punctuation noise, collapse spaces).
+ * Strips Unicode combining diacritical marks (e.g. "Nestlé" -> "Nestle", "L'Oréal" -> "L'Oreal").
+ */
+export function stripDiacritics(raw: string): string {
+  return String(raw ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
+
+/**
+ * Normalizes a text string for matching (strip diacritics, lowercase, remove punctuation noise, collapse spaces).
  */
 export function normalizeMatchToken(raw: string): string {
-  return String(raw ?? '')
+  return stripDiacritics(raw)
     .toLowerCase()
     .replace(/['’`]/g, '')
     .replace(/[^a-z0-9]+/g, ' ')

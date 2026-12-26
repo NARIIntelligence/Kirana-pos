@@ -260,6 +260,13 @@ export function RetailerDashboard({
           {currentTab === 'inventory' && (
             <MyInventoryTab
               uid={profile.uid}
+              retailerMeta={{
+                shopName: profile.shopName,
+                shopCategory: profile.shopCategory,
+                state: profile.state,
+                city: profile.city,
+                pincode: profile.pincode,
+              }}
               mergedMap={mergedMap}
               loading={loadingGlobal || loadingRetailer}
               onNotify={onNotify}
@@ -269,6 +276,13 @@ export function RetailerDashboard({
           {currentTab === 'wholesale' && (
             <WholesaleBillsTab
               uid={profile.uid}
+              retailerMeta={{
+                shopName: profile.shopName,
+                shopCategory: profile.shopCategory,
+                state: profile.state,
+                city: profile.city,
+                pincode: profile.pincode,
+              }}
               wholesaleBills={wholesaleBills}
               mergedMap={mergedMap}
               loading={loadingRetailer}
