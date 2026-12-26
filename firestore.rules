@@ -1,0 +1,1162 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidBarcodeId(barcode) {
+      return barcode is string && barcode.size() >= 1 && barcode.size() <= 64 && barcode.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn() && (
+        (
+          'email' in request.auth.token
+          && request.auth.token.email is string
+          && request.auth.token.email.lower() == 'houseofnari797@gmail.com'
+          && 'email_verified' in request.auth.token
+          && request.auth.token.email_verified == true
+        ) || (
+          'firebase' in request.auth.token
+          && request.auth.token.firebase is map
+          && 'sign_in_provider' in request.auth.token.firebase
+          && request.auth.token.firebase.sign_in_provider == 'google.com'
+          && 'identities' in request.auth.token.firebase
+          && request.auth.token.firebase.identities is map
+          && 'email' in request.auth.token.firebase.identities
+          && request.auth.token.firebase.identities.email is list
+          && (
+            'houseofnari797@gmail.com' in request.auth.token.firebase.identities.email
+            || (
+              request.auth.token.firebase.identities.email.size() > 0
+              && request.auth.token.firebase.identities.email[0] is string
+              && request.auth.token.firebase.identities.email[0].lower() == 'houseofnari797@gmail.com'
+            )
+          )
+        )
+      );
+    }
+
+    function isSuperAdmin() {
+      return isBootstrappedAdmin() || (
+        isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'super_admin'
+      );
+    }
+
+    function isReseller() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'reseller';
+    }
+
+    function isRetailer() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'retailer';
+    }
+
+    function isActiveManufacturer() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'manufacturer'
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.manufacturerStatus == 'active';
+    }
+
+    function isOwnedByManufacturer(data) {
+      let u = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      return (
+        'assignedBrands' in u
+        && u.assignedBrands is list
+        && u.assignedBrands.size() > 0
+        && 'brand' in data
+        && data.brand is string
+        && data.brand in u.assignedBrands
+      ) || (
+        'assignedCompanyName' in u
+        && u.assignedCompanyName is string
+        && u.assignedCompanyName.size() > 0
+        && 'companyName' in data
+        && data.companyName is string
+        && data.companyName == u.assignedCompanyName
+      );
+    }
+
+    // Validation blueprints
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['email', 'role', 'shopName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'email',
+          'role',
+          'shopName',
+          'ownerName',
+          'phone',
+          'shopCategory',
+          'address',
+          'state',
+          'city',
+          'pincode',
+          'gstin',
+          'receiptFooter',
+          'referredByResellerUid',
+          'referredByCode',
+          'subscriptionStatus',
+          'subscriptionPlan',
+          'subscriptionStartAt',
+          'subscriptionExpiresAt',
+          'fullName',
+          'upiId',
+          'referralCode',
+          'resellerStatus',
+          'assignedCompanyName',
+          'assignedBrands',
+          'approvedKeywords',
+          'excludedKeywords',
+          'manufacturerStatus',
+          'contactPerson',
+          'contactPhone',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.email is string && data.email.size() <= 254
+        && data.role is string && data.role in ['retailer', 'super_admin', 'reseller', 'manufacturer']
+        && data.shopName is string && data.shopName.size() >= 1 && data.shopName.size() <= 120
+        && (!('ownerName' in data) || (data.ownerName is string && data.ownerName.size() <= 120))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 20))
+        && (!('shopCategory' in data) || (
+          data.shopCategory is string
+          && data.shopCategory in ['Kirana / Grocery', 'Cosmetics & Beauty', 'FMCG / General Store', 'Medical / Wellness', 'Other', '']
+        ))
+        && (!('address' in data) || (data.address is string && data.address.size() <= 240))
+        && (!('state' in data) || (data.state is string && data.state.size() <= 80))
+        && (!('city' in data) || (data.city is string && data.city.size() <= 80))
+        && (!('pincode' in data) || (data.pincode is string && data.pincode.size() <= 12))
+        && (!('gstin' in data) || (data.gstin is string && data.gstin.size() <= 20))
+        && (!('receiptFooter' in data) || (data.receiptFooter is string && data.receiptFooter.size() <= 160))
+        && (!('referredByResellerUid' in data) || (data.referredByResellerUid is string && data.referredByResellerUid.size() <= 128))
+        && (!('referredByCode' in data) || (data.referredByCode is string && data.referredByCode.size() <= 24))
+        && (!('subscriptionStatus' in data) || (data.subscriptionStatus is string && data.subscriptionStatus in ['inactive', 'pending_verification', 'active', 'expired']))
+        && (!('subscriptionPlan' in data) || (data.subscriptionPlan is string && data.subscriptionPlan in ['monthly', 'yearly']))
+        && (!('subscriptionStartAt' in data) || data.subscriptionStartAt is timestamp)
+        && (!('subscriptionExpiresAt' in data) || data.subscriptionExpiresAt is timestamp)
+        && (!('fullName' in data) || (data.fullName is string && data.fullName.size() <= 120))
+        && (!('upiId' in data) || (data.upiId is string && data.upiId.size() <= 100))
+        && (!('referralCode' in data) || (data.referralCode is string && data.referralCode.size() <= 24))
+        && (!('resellerStatus' in data) || (data.resellerStatus is string && data.resellerStatus in ['active', 'suspended']))
+        && (!('assignedCompanyName' in data) || (data.assignedCompanyName is string && data.assignedCompanyName.size() <= 160))
+        && (!('assignedBrands' in data) || (data.assignedBrands is list && data.assignedBrands.size() <= 50))
+        && (!('approvedKeywords' in data) || (data.approvedKeywords is list && data.approvedKeywords.size() <= 50))
+        && (!('excludedKeywords' in data) || (data.excludedKeywords is list && data.excludedKeywords.size() <= 50))
+        && (!('manufacturerStatus' in data) || (data.manufacturerStatus is string && data.manufacturerStatus in ['pending_approval', 'active', 'suspended']))
+        && (!('contactPerson' in data) || (data.contactPerson is string && data.contactPerson.size() <= 120))
+        && (!('contactPhone' in data) || (data.contactPhone is string && data.contactPhone.size() <= 20))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidManufacturerInquiry(data) {
+      return data.keys().hasAll(['brandName', 'contactName', 'phone', 'email', 'category', 'skuCount', 'notes', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['brandName', 'contactName', 'phone', 'email', 'category', 'skuCount', 'notes', 'status', 'createdAt', 'updatedAt'])
+        && data.brandName is string && data.brandName.size() >= 1 && data.brandName.size() <= 120
+        && data.contactName is string && data.contactName.size() >= 1 && data.contactName.size() <= 120
+        && data.phone is string && data.phone.size() >= 5 && data.phone.size() <= 24
+        && data.email is string && data.email.size() <= 254
+        && data.category is string && data.category.size() <= 100
+        && data.skuCount is string && data.skuCount.size() <= 40
+        && data.notes is string && data.notes.size() <= 500
+        && data.status is string && data.status in ['new', 'contacted', 'listed']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGlobalProduct(data, barcode) {
+      return data.keys().hasAll(['barcode', 'name', 'brand', 'category', 'mrp', 'basePrice', 'mfgDate', 'expiryDate', 'unit', 'updatedAt'])
+        && data.keys().hasOnly([
+          'barcode',
+          'name',
+          'brand',
+          'companyName',
+          'category',
+          'mrp',
+          'basePrice',
+          'mfgDate',
+          'expiryDate',
+          'unit',
+          'updatedAt',
+          'subCategory',
+          'imageUrl',
+          'images',
+          'description',
+          'highlights',
+          'attributes',
+          'shelfLife',
+          'source',
+          'sourceProductId',
+          'sourceVariantId',
+          'sourceUrl',
+          'barcodeStatus',
+          'variantGroupId',
+          'variantLabel',
+          'inlineVariants',
+          'lastUpdatedByRole'
+        ])
+        && data.barcode is string && data.barcode == barcode && isValidBarcodeId(data.barcode)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && data.brand is string && data.brand.size() <= 100
+        && (!('companyName' in data) || (data.companyName is string && data.companyName.size() <= 160))
+        && data.category is string && data.category.size() <= 100
+        && (data.mrp is int || data.mrp is float) && data.mrp >= 0
+        && (data.basePrice is int || data.basePrice is float) && data.basePrice >= 0
+        && data.mfgDate is string && data.mfgDate.size() <= 32
+        && data.expiryDate is string && data.expiryDate.size() <= 32
+        && data.unit is string && data.unit.size() <= 32
+        && (!('subCategory' in data) || (data.subCategory is string && data.subCategory.size() <= 120))
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 1000))
+        && (!('images' in data) || (
+          data.images is list
+          && data.images.size() <= 12
+          && (data.images.size() == 0 || (data.images[0] is string && data.images[0].size() <= 1000))
+        ))
+        && (!('description' in data) || (data.description is string && data.description.size() <= 2000))
+        && (!('highlights' in data) || (
+          data.highlights is list
+          && data.highlights.size() <= 20
+          && (data.highlights.size() == 0 || (data.highlights[0] is string && data.highlights[0].size() <= 300))
+        ))
+        && (!('attributes' in data) || (data.attributes is map && data.attributes.size() <= 40))
+        && (!('shelfLife' in data) || (data.shelfLife is string && data.shelfLife.size() <= 120))
+        && (!('source' in data) || (data.source is string && data.source in ['manual', 'excel', 'blinkit_datablue']))
+        && (!('sourceProductId' in data) || (data.sourceProductId is string && data.sourceProductId.size() <= 120))
+        && (!('sourceVariantId' in data) || (data.sourceVariantId is string && data.sourceVariantId.size() <= 120))
+        && (!('sourceUrl' in data) || (data.sourceUrl is string && data.sourceUrl.size() <= 1000))
+        && (!('barcodeStatus' in data) || (data.barcodeStatus is string && data.barcodeStatus in ['verified_ean', 'manual', 'missing']))
+        && (!('variantGroupId' in data) || (data.variantGroupId is string && data.variantGroupId.size() <= 120))
+        && (!('variantLabel' in data) || (data.variantLabel is string && data.variantLabel.size() <= 48))
+        && (!('inlineVariants' in data) || (
+          data.inlineVariants is list
+          && data.inlineVariants.size() <= 20
+          && (data.inlineVariants.size() == 0 || isValidInlineVariant(data.inlineVariants[0]))
+        ))
+        && (!('lastUpdatedByRole' in data) || (data.lastUpdatedByRole is string && data.lastUpdatedByRole in ['super_admin', 'manufacturer']))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInlineVariant(v) {
+      return v is map
+        && v.keys().hasAll(['label', 'mrp', 'basePrice'])
+        && v.keys().hasOnly(['label', 'mrp', 'basePrice', 'unit', 'imageUrl'])
+        && v.label is string && v.label.size() >= 1 && v.label.size() <= 48
+        && (v.mrp is int || v.mrp is float) && v.mrp >= 0
+        && (v.basePrice is int || v.basePrice is float) && v.basePrice >= 0
+        && (!('unit' in v) || (v.unit is string && v.unit.size() <= 32))
+        && (!('imageUrl' in v) || (v.imageUrl is string && v.imageUrl.size() <= 1000));
+    }
+
+    function isValidRetailerOverride(data, barcode) {
+      return data.keys().hasAll(['barcode', 'sellingPrice', 'wholesaleCost', 'stockQty', 'updatedAt'])
+        && data.keys().hasOnly(['barcode', 'sellingPrice', 'wholesaleCost', 'stockQty', 'updatedAt'])
+        && data.barcode is string && data.barcode == barcode && isValidBarcodeId(data.barcode)
+        && (data.sellingPrice is int || data.sellingPrice is float) && data.sellingPrice >= 0
+        && (data.wholesaleCost is int || data.wholesaleCost is float) && data.wholesaleCost >= 0
+        && (data.stockQty is int || data.stockQty is float)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomProduct(data, barcode) {
+      return data.keys().hasAll(['barcode', 'name', 'brand', 'category', 'mrp', 'sellingPrice', 'wholesaleCost', 'mfgDate', 'expiryDate', 'stockQty', 'unit', 'updatedAt'])
+        && data.keys().hasOnly(['barcode', 'name', 'brand', 'category', 'mrp', 'sellingPrice', 'wholesaleCost', 'mfgDate', 'expiryDate', 'stockQty', 'unit', 'updatedAt'])
+        && data.barcode is string && data.barcode == barcode && isValidBarcodeId(data.barcode)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && data.brand is string && data.brand.size() <= 100
+        && data.category is string && data.category.size() <= 100
+        && (data.mrp is int || data.mrp is float) && data.mrp >= 0
+        && (data.sellingPrice is int || data.sellingPrice is float) && data.sellingPrice >= 0
+        && (data.wholesaleCost is int || data.wholesaleCost is float) && data.wholesaleCost >= 0
+        && data.mfgDate is string && data.mfgDate.size() <= 32
+        && data.expiryDate is string && data.expiryDate.size() <= 32
+        && (data.stockQty is int || data.stockQty is float)
+        && data.unit is string && data.unit.size() <= 32
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSalesBillItem(item) {
+      return item is map
+        && item.keys().hasAll(['barcode', 'name', 'qty', 'mrp', 'sellingPrice', 'costPrice', 'lineTotal'])
+        && item.keys().hasOnly(['barcode', 'name', 'qty', 'mrp', 'sellingPrice', 'costPrice', 'lineTotal'])
+        && item.barcode is string && item.barcode.size() >= 1 && item.barcode.size() <= 64
+        && item.name is string && item.name.size() >= 1 && item.name.size() <= 160
+        && (item.qty is int || item.qty is float) && item.qty > 0
+        && (item.mrp is int || item.mrp is float) && item.mrp >= 0
+        && (item.sellingPrice is int || item.sellingPrice is float) && item.sellingPrice >= 0
+        && (item.costPrice is int || item.costPrice is float) && item.costPrice >= 0
+        && (item.lineTotal is int || item.lineTotal is float) && item.lineTotal >= 0;
+    }
+
+    function isValidSalesBill(data) {
+      return data.keys().hasAll(['billNo', 'items', 'grandTotal', 'totalCost', 'profit', 'paymentMode', 'createdAt'])
+        && data.keys().hasOnly(['billNo', 'items', 'grandTotal', 'totalCost', 'profit', 'paymentMode', 'createdAt'])
+        && data.billNo is string && data.billNo.size() >= 1 && data.billNo.size() <= 64
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 100
+        && isValidSalesBillItem(data.items[0])
+        && (data.grandTotal is int || data.grandTotal is float) && data.grandTotal >= 0
+        && (data.totalCost is int || data.totalCost is float) && data.totalCost >= 0
+        && (data.profit is int || data.profit is float)
+        && data.paymentMode is string && (data.paymentMode == 'Cash' || data.paymentMode == 'UPI' || data.paymentMode == 'Card')
+        && data.createdAt is timestamp;
+    }
+
+    function isValidWholesaleItem(item) {
+      return item is map
+        && item.keys().hasAll(['barcode', 'name', 'qty', 'unitCost', 'lineTotal'])
+        && item.keys().hasOnly(['barcode', 'name', 'qty', 'unitCost', 'lineTotal'])
+        && item.barcode is string && item.barcode.size() >= 1 && item.barcode.size() <= 64
+        && item.name is string && item.name.size() >= 1 && item.name.size() <= 160
+        && (item.qty is int || item.qty is float) && item.qty > 0
+        && (item.unitCost is int || item.unitCost is float) && item.unitCost >= 0
+        && (item.lineTotal is int || item.lineTotal is float) && item.lineTotal >= 0;
+    }
+
+    function isValidWholesaleBill(data) {
+      return data.keys().hasAll(['supplierName', 'invoiceNo', 'date', 'items', 'totalAmount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['supplierName', 'invoiceNo', 'date', 'items', 'totalAmount', 'createdAt', 'updatedAt'])
+        && data.supplierName is string && data.supplierName.size() >= 1 && data.supplierName.size() <= 120
+        && data.invoiceNo is string && data.invoiceNo.size() <= 64
+        && data.date is string && data.date.size() >= 1 && data.date.size() <= 32
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 100
+        && isValidWholesaleItem(data.items[0])
+        && (data.totalAmount is int || data.totalAmount is float) && data.totalAmount >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLandingCard(item) {
+      return item is map
+        && item.keys().size() == 3
+        && item.id is string && item.id.size() >= 1 && item.id.size() <= 40
+        && item.title is string && item.title.size() <= 200
+        && item.description is string && item.description.size() <= 600;
+    }
+
+    function isValidLandingBrand(brand) {
+      return brand is map
+        && brand.keys().size() == 5
+        && brand.appName is string && brand.appName.size() >= 1 && brand.appName.size() <= 120
+        && brand.tagline is string && brand.tagline.size() <= 200
+        && brand.supportEmail is string && brand.supportEmail.size() >= 3 && brand.supportEmail.size() <= 254
+        && brand.supportWhatsapp is string && brand.supportWhatsapp.size() >= 5 && brand.supportWhatsapp.size() <= 32
+        && brand.footerText is string && brand.footerText.size() <= 200;
+    }
+
+    function isValidLandingAnnouncement(announcement) {
+      return announcement is map
+        && announcement.keys().size() == 2
+        && announcement.enabled is bool
+        && announcement.text is string && announcement.text.size() <= 200;
+    }
+
+    function isValidLandingHero(hero) {
+      return hero is map
+        && hero.keys().size() == 5
+        && hero.badge is string && hero.badge.size() <= 120
+        && hero.headline is string && hero.headline.size() >= 1 && hero.headline.size() <= 200
+        && hero.subheadline is string && hero.subheadline.size() <= 600
+        && hero.primaryCta is string && hero.primaryCta.size() >= 1 && hero.primaryCta.size() <= 80
+        && hero.secondaryCta is string && hero.secondaryCta.size() >= 1 && hero.secondaryCta.size() <= 80;
+    }
+
+    function isValidLandingRetailers(retailers) {
+      return retailers is map
+        && retailers.keys().size() == 5
+        && retailers.visible is bool
+        && retailers.badge is string && retailers.badge.size() <= 120
+        && retailers.title is string && retailers.title.size() <= 200
+        && retailers.subtitle is string && retailers.subtitle.size() <= 600
+        && retailers.items is list && retailers.items.size() <= 12
+        && (retailers.items.size() == 0 || isValidLandingCard(retailers.items[0]));
+    }
+
+    function isValidLandingManufacturers(manufacturers) {
+      return manufacturers is map
+        && manufacturers.keys().size() == 8
+        && manufacturers.visible is bool
+        && manufacturers.badge is string && manufacturers.badge.size() <= 120
+        && manufacturers.title is string && manufacturers.title.size() <= 200
+        && manufacturers.subtitle is string && manufacturers.subtitle.size() <= 600
+        && manufacturers.items is list && manufacturers.items.size() <= 12
+        && (manufacturers.items.size() == 0 || isValidLandingCard(manufacturers.items[0]))
+        && manufacturers.excelColumns is list && manufacturers.excelColumns.size() <= 20
+        && (manufacturers.excelColumns.size() == 0 || (manufacturers.excelColumns[0] is string && manufacturers.excelColumns[0].size() <= 64))
+        && manufacturers.showInquiryForm is bool
+        && manufacturers.inquirySuccessMessage is string && manufacturers.inquirySuccessMessage.size() <= 600;
+    }
+
+    function isValidLandingHowItWorks(howItWorks) {
+      return howItWorks is map
+        && howItWorks.keys().size() == 3
+        && howItWorks.visible is bool
+        && howItWorks.title is string && howItWorks.title.size() <= 200
+        && howItWorks.steps is list && howItWorks.steps.size() <= 8
+        && (howItWorks.steps.size() == 0 || isValidLandingCard(howItWorks.steps[0]));
+    }
+
+    function isValidLandingPageConfig(data) {
+      return data.keys().hasAll(['brand', 'announcement', 'hero', 'retailers', 'manufacturers', 'howItWorks', 'updatedAt', 'updatedBy'])
+        && data.keys().hasOnly(['brand', 'announcement', 'hero', 'retailers', 'manufacturers', 'howItWorks', 'updatedAt', 'updatedBy'])
+        && isValidLandingBrand(data.brand)
+        && isValidLandingAnnouncement(data.announcement)
+        && isValidLandingHero(data.hero)
+        && isValidLandingRetailers(data.retailers)
+        && isValidLandingManufacturers(data.manufacturers)
+        && isValidLandingHowItWorks(data.howItWorks)
+        && data.updatedAt is timestamp
+        && data.updatedBy is string && data.updatedBy.size() <= 254;
+    }
+
+    function isValidSubscriptionConfig(data) {
+      return data.keys().hasAll([
+          'monthlyPrice',
+          'yearlyDiscountPercent',
+          'resellerCommissionPercent',
+          'companyUpiId',
+          'companyUpiName',
+          'enforcePaywall',
+          'freeTrialDays',
+          'retailerTrainingVideoUrl',
+          'resellerTrainingVideoUrl',
+          'updatedAt',
+          'updatedBy'
+        ])
+        && data.keys().hasOnly([
+          'monthlyPrice',
+          'yearlyDiscountPercent',
+          'resellerCommissionPercent',
+          'companyUpiId',
+          'companyUpiName',
+          'enforcePaywall',
+          'freeTrialDays',
+          'retailerTrainingVideoUrl',
+          'resellerTrainingVideoUrl',
+          'updatedAt',
+          'updatedBy'
+        ])
+        && (data.monthlyPrice is int || data.monthlyPrice is float) && data.monthlyPrice >= 1 && data.monthlyPrice <= 100000
+        && (data.yearlyDiscountPercent is int || data.yearlyDiscountPercent is float) && data.yearlyDiscountPercent >= 0 && data.yearlyDiscountPercent <= 90
+        && (data.resellerCommissionPercent is int || data.resellerCommissionPercent is float) && data.resellerCommissionPercent >= 0 && data.resellerCommissionPercent <= 80
+        && data.companyUpiId is string && data.companyUpiId.size() <= 100
+        && data.companyUpiName is string && data.companyUpiName.size() >= 1 && data.companyUpiName.size() <= 80
+        && data.enforcePaywall is bool
+        && (data.freeTrialDays is int || data.freeTrialDays is float) && data.freeTrialDays >= 0 && data.freeTrialDays <= 365
+        && data.retailerTrainingVideoUrl is string && data.retailerTrainingVideoUrl.size() <= 300
+        && data.resellerTrainingVideoUrl is string && data.resellerTrainingVideoUrl.size() <= 300
+        && data.updatedAt is timestamp
+        && data.updatedBy is string && data.updatedBy.size() <= 254;
+    }
+
+    function isValidResellerCmsConfig(data) {
+      return data.keys().hasAll([
+          'hero',
+          'calculator',
+          'benefits',
+          'howItWorks',
+          'training',
+          'faqs',
+          'ctaBanner',
+          'updatedAt',
+          'updatedBy'
+        ])
+        && data.keys().hasOnly([
+          'hero',
+          'calculator',
+          'benefits',
+          'howItWorks',
+          'training',
+          'faqs',
+          'ctaBanner',
+          'updatedAt',
+          'updatedBy'
+        ])
+        && data.hero is map && data.hero.keys().size() == 5
+        && data.hero.headline is string && data.hero.headline.size() >= 1 && data.hero.headline.size() <= 200
+        && data.calculator is map && data.calculator.keys().size() == 4
+        && data.calculator.teamPresets is list && data.calculator.teamPresets.size() >= 1 && data.calculator.teamPresets.size() <= 6
+        && data.benefits is map && data.benefits.keys().size() == 4
+        && data.benefits.items is list && data.benefits.items.size() <= 12
+        && data.howItWorks is map && data.howItWorks.keys().size() == 3
+        && data.howItWorks.steps is list && data.howItWorks.steps.size() <= 6
+        && data.training is map && data.training.keys().size() == 3
+        && data.faqs is map && data.faqs.keys().size() == 3
+        && data.faqs.items is list && data.faqs.items.size() <= 12
+        && data.ctaBanner is map && data.ctaBanner.keys().size() == 3
+        && data.updatedAt is timestamp
+        && data.updatedBy is string && data.updatedBy.size() <= 254;
+    }
+
+    function isValidManufacturerCmsConfig(data) {
+      return data.keys().hasAll([
+          'hero',
+          'capabilities',
+          'privacyFirewall',
+          'analyticsShowcase',
+          'howItWorks',
+          'inquiry',
+          'faqs',
+          'ctaBanner',
+          'updatedAt',
+          'updatedBy'
+        ])
+        && data.keys().hasOnly([
+          'hero',
+          'capabilities',
+          'privacyFirewall',
+          'analyticsShowcase',
+          'howItWorks',
+          'inquiry',
+          'faqs',
+          'ctaBanner',
+          'updatedAt',
+          'updatedBy'
+        ])
+        && data.hero is map && data.hero.keys().size() == 6
+        && data.hero.headline is string && data.hero.headline.size() >= 1 && data.hero.headline.size() <= 200
+        && data.capabilities is map && data.capabilities.keys().size() == 5
+        && data.capabilities.items is list && data.capabilities.items.size() <= 12
+        && data.privacyFirewall is map && data.privacyFirewall.keys().size() == 5
+        && data.privacyFirewall.pillars is list && data.privacyFirewall.pillars.size() <= 6
+        && data.analyticsShowcase is map && data.analyticsShowcase.keys().size() == 4
+        && data.analyticsShowcase.metrics is list && data.analyticsShowcase.metrics.size() <= 8
+        && data.howItWorks is map && data.howItWorks.keys().size() == 4
+        && data.howItWorks.steps is list && data.howItWorks.steps.size() <= 6
+        && data.inquiry is map && data.inquiry.keys().size() == 4
+        && data.faqs is map && data.faqs.keys().size() == 3
+        && data.faqs.items is list && data.faqs.items.size() <= 12
+        && data.ctaBanner is map && data.ctaBanner.keys().size() == 3
+        && data.updatedAt is timestamp
+        && data.updatedBy is string && data.updatedBy.size() <= 254;
+    }
+
+    function isValidCatalogMeta(data) {
+      return data.keys().hasOnly([
+          'version',
+          'updatedAtMs',
+          'updatedAt',
+          'lastAction',
+          'updatedByRole',
+          'updatedByEmail'
+        ])
+        && (!('version' in data) || (data.version is int || data.version is float))
+        && (!('updatedAtMs' in data) || (data.updatedAtMs is int || data.updatedAtMs is float))
+        && (!('lastAction' in data) || (data.lastAction is string && data.lastAction.size() <= 160))
+        && (!('updatedByRole' in data) || (data.updatedByRole is string && data.updatedByRole in ['super_admin', 'manufacturer', 'system']))
+        && (!('updatedByEmail' in data) || (data.updatedByEmail is string && data.updatedByEmail.size() <= 254))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReferralCodeDoc(data, code) {
+      return data.keys().hasAll(['code', 'resellerUid', 'resellerName', 'active', 'createdAt'])
+        && data.keys().hasOnly(['code', 'resellerUid', 'resellerName', 'active', 'createdAt'])
+        && data.code is string && data.code == code && data.code.size() >= 4 && data.code.size() <= 24
+        && data.resellerUid is string && data.resellerUid.size() >= 1 && data.resellerUid.size() <= 128
+        && data.resellerName is string && data.resellerName.size() >= 1 && data.resellerName.size() <= 120
+        && data.active is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSubscriptionPayment(data) {
+      return data.keys().hasAll([
+          'retailerUid',
+          'shopName',
+          'retailerEmail',
+          'retailerPhone',
+          'planType',
+          'amountPaid',
+          'upiIdPaidTo',
+          'utrNumber',
+          'commissionPercent',
+          'commissionAmount',
+          'status',
+          'submittedAt'
+        ])
+        && data.keys().hasOnly([
+          'retailerUid',
+          'shopName',
+          'retailerEmail',
+          'retailerPhone',
+          'planType',
+          'amountPaid',
+          'upiIdPaidTo',
+          'utrNumber',
+          'payerUpiId',
+          'referredByResellerUid',
+          'referredByCode',
+          'commissionPercent',
+          'commissionAmount',
+          'status',
+          'adminNote',
+          'submittedAt',
+          'reviewedAt',
+          'reviewedBy'
+        ])
+        && data.retailerUid is string && data.retailerUid.size() >= 1 && data.retailerUid.size() <= 128
+        && data.shopName is string && data.shopName.size() >= 1 && data.shopName.size() <= 120
+        && data.retailerEmail is string && data.retailerEmail.size() <= 254
+        && data.retailerPhone is string && data.retailerPhone.size() <= 24
+        && data.planType is string && data.planType in ['monthly', 'yearly']
+        && (data.amountPaid is int || data.amountPaid is float) && data.amountPaid > 0 && data.amountPaid <= 1000000
+        && data.upiIdPaidTo is string && data.upiIdPaidTo.size() <= 100
+        && data.utrNumber is string && data.utrNumber.size() >= 6 && data.utrNumber.size() <= 40
+        && (!('payerUpiId' in data) || (data.payerUpiId is string && data.payerUpiId.size() <= 100))
+        && (!('referredByResellerUid' in data) || (data.referredByResellerUid is string && data.referredByResellerUid.size() <= 128))
+        && (!('referredByCode' in data) || (data.referredByCode is string && data.referredByCode.size() <= 24))
+        && (data.commissionPercent is int || data.commissionPercent is float) && data.commissionPercent >= 0 && data.commissionPercent <= 80
+        && (data.commissionAmount is int || data.commissionAmount is float) && data.commissionAmount >= 0 && data.commissionAmount <= 1000000
+        && data.status is string && data.status in ['pending', 'approved', 'rejected']
+        && (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 300))
+        && data.submittedAt is timestamp
+        && (!('reviewedAt' in data) || data.reviewedAt is timestamp)
+        && (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 254));
+    }
+
+    function isValidResellerCommission(data) {
+      return data.keys().hasAll([
+          'resellerUid',
+          'resellerName',
+          'resellerUpiId',
+          'retailerUid',
+          'shopName',
+          'paymentId',
+          'planType',
+          'retailAmountPaid',
+          'commissionPercent',
+          'commissionAmount',
+          'payoutStatus',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'resellerUid',
+          'resellerName',
+          'resellerUpiId',
+          'retailerUid',
+          'shopName',
+          'paymentId',
+          'planType',
+          'retailAmountPaid',
+          'commissionPercent',
+          'commissionAmount',
+          'payoutStatus',
+          'payoutUtr',
+          'paidAt',
+          'createdAt'
+        ])
+        && data.resellerUid is string && data.resellerUid.size() >= 1 && data.resellerUid.size() <= 128
+        && data.resellerName is string && data.resellerName.size() <= 120
+        && data.resellerUpiId is string && data.resellerUpiId.size() <= 100
+        && data.retailerUid is string && data.retailerUid.size() >= 1 && data.retailerUid.size() <= 128
+        && data.shopName is string && data.shopName.size() <= 120
+        && data.paymentId is string && data.paymentId.size() >= 1 && data.paymentId.size() <= 128
+        && data.planType is string && data.planType in ['monthly', 'yearly']
+        && (data.retailAmountPaid is int || data.retailAmountPaid is float) && data.retailAmountPaid > 0
+        && (data.commissionPercent is int || data.commissionPercent is float) && data.commissionPercent >= 0 && data.commissionPercent <= 80
+        && (data.commissionAmount is int || data.commissionAmount is float) && data.commissionAmount >= 0
+        && data.payoutStatus is string && data.payoutStatus in ['pending', 'paid']
+        && (!('payoutUtr' in data) || (data.payoutUtr is string && data.payoutUtr.size() <= 40))
+        && (!('paidAt' in data) || data.paidAt is timestamp)
+        && data.createdAt is timestamp;
+    }
+
+    // 1. User profiles (PII isolated to owner, super_admin, or referring reseller for their own referred shops)
+    match /users/{uid} {
+      allow get: if isValidId(uid) && (
+        isOwner(uid)
+        || isSuperAdmin()
+        || (isReseller() && existing().referredByResellerUid == request.auth.uid)
+      );
+      allow list: if isSuperAdmin()
+        || (isReseller() && resource.data.referredByResellerUid == request.auth.uid);
+      allow create: if isOwner(uid)
+        && isValidId(uid)
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (
+            incoming().role == 'retailer'
+            && (!('subscriptionStatus' in incoming()) || incoming().subscriptionStatus == 'inactive')
+            && !('subscriptionStartAt' in incoming())
+            && !('subscriptionExpiresAt' in incoming())
+            && !('resellerStatus' in incoming())
+          )
+          || (
+            incoming().role == 'reseller'
+            && (!('resellerStatus' in incoming()) || incoming().resellerStatus == 'active')
+            && !('subscriptionStatus' in incoming())
+            && !('subscriptionStartAt' in incoming())
+            && !('subscriptionExpiresAt' in incoming())
+          )
+          || (
+            incoming().role == 'manufacturer'
+            && 'manufacturerStatus' in incoming()
+            && incoming().manufacturerStatus == 'pending_approval'
+            && (!('assignedCompanyName' in incoming()) || incoming().assignedCompanyName == '')
+            && (!('assignedBrands' in incoming()) || (incoming().assignedBrands is list && incoming().assignedBrands.size() == 0))
+            && (!('approvedKeywords' in incoming()) || (incoming().approvedKeywords is list && incoming().approvedKeywords.size() == 0))
+            && (!('excludedKeywords' in incoming()) || (incoming().excludedKeywords is list && incoming().excludedKeywords.size() == 0))
+            && !('subscriptionStatus' in incoming())
+            && !('subscriptionStartAt' in incoming())
+            && !('subscriptionExpiresAt' in incoming())
+            && !('resellerStatus' in incoming())
+          )
+          || (incoming().role == 'super_admin' && isBootstrappedAdmin())
+        );
+      allow update: if isValidId(uid)
+        && isValidUserProfile(incoming())
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isOwner(uid) && incoming().role == existing().role && incoming().diff(existing()).affectedKeys().hasOnly([
+            'shopName',
+            'ownerName',
+            'phone',
+            'shopCategory',
+            'address',
+            'state',
+            'city',
+            'pincode',
+            'gstin',
+            'receiptFooter',
+            'fullName',
+            'upiId',
+            'contactPerson',
+            'contactPhone',
+            'updatedAt'
+          ]))
+          || (
+            isOwner(uid)
+            && existing().role == 'reseller'
+            && incoming().role == 'reseller'
+            && (!('referralCode' in existing()) || existing().referralCode == '')
+            && 'referralCode' in incoming()
+            && incoming().referralCode is string
+            && incoming().referralCode.size() >= 4
+            && incoming().referralCode.size() <= 24
+            && (!('resellerStatus' in incoming()) || incoming().resellerStatus == 'active')
+            && incoming().diff(existing()).affectedKeys().hasOnly(['referralCode', 'resellerStatus', 'updatedAt'])
+          )
+          || (isSuperAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'shopName',
+            'ownerName',
+            'phone',
+            'shopCategory',
+            'address',
+            'state',
+            'city',
+            'pincode',
+            'gstin',
+            'receiptFooter',
+            'fullName',
+            'upiId',
+            'role',
+            'referredByResellerUid',
+            'referredByCode',
+            'subscriptionStatus',
+            'subscriptionPlan',
+            'subscriptionStartAt',
+            'subscriptionExpiresAt',
+            'referralCode',
+            'resellerStatus',
+            'assignedCompanyName',
+            'assignedBrands',
+            'approvedKeywords',
+            'excludedKeywords',
+            'manufacturerStatus',
+            'contactPerson',
+            'contactPhone',
+            'updatedAt'
+          ]))
+        );
+      allow delete: if false;
+    }
+
+    // 2. Global master catalog (No PII — super_admin & retailer read all; active manufacturer strictly scoped to owned brands/company)
+    match /global_products/{barcode} {
+      allow get: if isSignedIn() && isValidBarcodeId(barcode) && (
+        isSuperAdmin()
+        || isRetailer()
+        || (isActiveManufacturer() && isOwnedByManufacturer(resource.data))
+      );
+      allow list: if isSignedIn() && (
+        isSuperAdmin()
+        || isRetailer()
+        || (isActiveManufacturer() && isOwnedByManufacturer(resource.data))
+      );
+      allow create: if isSignedIn()
+        && isValidBarcodeId(barcode)
+        && isValidGlobalProduct(incoming(), barcode)
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin()
+          || (isActiveManufacturer() && isOwnedByManufacturer(incoming()))
+        );
+      allow update: if isSignedIn()
+        && isValidBarcodeId(barcode)
+        && isValidGlobalProduct(incoming(), barcode)
+        && incoming().barcode == existing().barcode
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name',
+          'brand',
+          'companyName',
+          'category',
+          'mrp',
+          'basePrice',
+          'mfgDate',
+          'expiryDate',
+          'unit',
+          'updatedAt',
+          'subCategory',
+          'imageUrl',
+          'images',
+          'description',
+          'highlights',
+          'attributes',
+          'shelfLife',
+          'source',
+          'sourceProductId',
+          'sourceVariantId',
+          'sourceUrl',
+          'barcodeStatus',
+          'variantGroupId',
+          'variantLabel',
+          'inlineVariants',
+          'lastUpdatedByRole'
+        ])
+        && (
+          isSuperAdmin()
+          || (
+            isActiveManufacturer()
+            && isOwnedByManufacturer(existing())
+            && isOwnedByManufacturer(incoming())
+          )
+        );
+      allow delete: if isSignedIn() && isValidBarcodeId(barcode) && isSuperAdmin();
+    }
+
+    // 2b. Public manufacturer / brand catalog inquiries (public create, super_admin read/manage)
+    match /manufacturer_inquiries/{inquiryId} {
+      allow get: if isValidId(inquiryId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(inquiryId)
+        && isValidManufacturerInquiry(incoming())
+        && incoming().status == 'new'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(inquiryId)
+        && isSuperAdmin()
+        && isValidManufacturerInquiry(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isValidId(inquiryId) && isSuperAdmin();
+    }
+
+    // 2c. Public Landing, Reseller, Manufacturer CMS, Subscription & Catalog Meta config docs
+    match /site_config/{docId} {
+      allow get: if docId in ['landing_page', 'reseller_cms', 'manufacturer_cms', 'subscription_config']
+        || (docId == 'catalog_meta' && isSignedIn());
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidId(docId)
+        && incoming().updatedAt == request.time
+        && (
+          (isSuperAdmin() && (
+            (docId == 'landing_page' && isValidLandingPageConfig(incoming()))
+            || (docId == 'reseller_cms' && isValidResellerCmsConfig(incoming()))
+            || (docId == 'manufacturer_cms' && isValidManufacturerCmsConfig(incoming()))
+            || (docId == 'subscription_config' && isValidSubscriptionConfig(incoming()))
+          ))
+          || (docId == 'catalog_meta' && (isSuperAdmin() || isActiveManufacturer()) && isValidCatalogMeta(incoming()))
+        );
+      allow update: if isSignedIn()
+        && isValidId(docId)
+        && incoming().updatedAt == request.time
+        && (
+          (isSuperAdmin() && (
+            (docId == 'landing_page' && isValidLandingPageConfig(incoming()) && incoming().diff(existing()).affectedKeys().hasOnly(['brand', 'announcement', 'hero', 'retailers', 'manufacturers', 'howItWorks', 'updatedAt', 'updatedBy']))
+            || (docId == 'reseller_cms' && isValidResellerCmsConfig(incoming()) && incoming().diff(existing()).affectedKeys().hasOnly(['hero', 'calculator', 'benefits', 'howItWorks', 'training', 'faqs', 'ctaBanner', 'updatedAt', 'updatedBy']))
+            || (docId == 'manufacturer_cms' && isValidManufacturerCmsConfig(incoming()) && incoming().diff(existing()).affectedKeys().hasOnly(['hero', 'capabilities', 'privacyFirewall', 'analyticsShowcase', 'howItWorks', 'inquiry', 'faqs', 'ctaBanner', 'updatedAt', 'updatedBy']))
+            || (docId == 'subscription_config' && isValidSubscriptionConfig(incoming()) && incoming().diff(existing()).affectedKeys().hasOnly(['monthlyPrice', 'yearlyDiscountPercent', 'resellerCommissionPercent', 'companyUpiId', 'companyUpiName', 'enforcePaywall', 'freeTrialDays', 'retailerTrainingVideoUrl', 'resellerTrainingVideoUrl', 'updatedAt', 'updatedBy']))
+          ))
+          || (docId == 'catalog_meta' && (isSuperAdmin() || isActiveManufacturer()) && isValidCatalogMeta(incoming()))
+        );
+      allow delete: if isSignedIn()
+        && isValidId(docId)
+        && docId in ['landing_page', 'reseller_cms', 'manufacturer_cms', 'subscription_config']
+        && isSuperAdmin();
+    }
+
+    // 2d. Public referral code lookup table (safe non-PII attribution without exposing users)
+    match /referral_codes/{code} {
+      allow get: if isValidId(code);
+      allow list: if isSuperAdmin();
+      allow create: if isSignedIn()
+        && isValidId(code)
+        && isValidReferralCodeDoc(incoming(), code)
+        && (incoming().resellerUid == request.auth.uid || isSuperAdmin())
+        && incoming().active == true
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(code)
+        && isSuperAdmin()
+        && isValidReferralCodeDoc(incoming(), code)
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(code) && isSuperAdmin();
+    }
+
+    // 2e. Retailer UPI subscription payment submissions
+    match /subscription_payments/{paymentId} {
+      allow get: if isValidId(paymentId) && isSignedIn() && (isSuperAdmin() || existing().retailerUid == request.auth.uid);
+      allow list: if isSuperAdmin() || (isSignedIn() && resource.data.retailerUid == request.auth.uid);
+      allow create: if isSignedIn()
+        && isValidId(paymentId)
+        && isValidSubscriptionPayment(incoming())
+        && incoming().retailerUid == request.auth.uid
+        && incoming().status == 'pending'
+        && !('reviewedAt' in incoming())
+        && !('reviewedBy' in incoming())
+        && incoming().submittedAt == request.time;
+      allow update: if isValidId(paymentId)
+        && isSuperAdmin()
+        && isValidSubscriptionPayment(incoming())
+        && incoming().retailerUid == existing().retailerUid
+        && incoming().submittedAt == existing().submittedAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'reviewedAt', 'reviewedBy', 'commissionPercent', 'commissionAmount']);
+      allow delete: if isValidId(paymentId) && isSuperAdmin();
+    }
+
+    // 2f. Reseller commission payout ledger
+    match /reseller_commissions/{commissionId} {
+      allow get: if isValidId(commissionId) && isSignedIn() && (isSuperAdmin() || existing().resellerUid == request.auth.uid);
+      allow list: if isSuperAdmin() || (isSignedIn() && resource.data.resellerUid == request.auth.uid);
+      allow create: if isValidId(commissionId)
+        && isSuperAdmin()
+        && isValidResellerCommission(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(commissionId)
+        && isSuperAdmin()
+        && isValidResellerCommission(incoming())
+        && incoming().resellerUid == existing().resellerUid
+        && incoming().paymentId == existing().paymentId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['payoutStatus', 'payoutUtr', 'paidAt', 'resellerUpiId']);
+      allow delete: if isValidId(commissionId) && isSuperAdmin();
+    }
+
+    // 3. Retailer-private workspace (strictly scoped to request.auth.uid == uid)
+    match /retailers/{uid}/overrides/{barcode} {
+      allow get: if isOwner(uid) && isValidId(uid) && isValidBarcodeId(barcode);
+      allow list: if isOwner(uid);
+      allow create: if isOwner(uid)
+        && isValidId(uid)
+        && isValidBarcodeId(barcode)
+        && isValidRetailerOverride(incoming(), barcode)
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(uid)
+        && isValidId(uid)
+        && isValidBarcodeId(barcode)
+        && isValidRetailerOverride(incoming(), barcode)
+        && incoming().barcode == existing().barcode
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['sellingPrice', 'wholesaleCost', 'stockQty', 'updatedAt']);
+      allow delete: if isOwner(uid) && isValidId(uid) && isValidBarcodeId(barcode);
+    }
+
+    match /retailers/{uid}/custom_products/{barcode} {
+      allow get: if isOwner(uid) && isValidId(uid) && isValidBarcodeId(barcode);
+      allow list: if isOwner(uid);
+      allow create: if isOwner(uid)
+        && isValidId(uid)
+        && isValidBarcodeId(barcode)
+        && isValidCustomProduct(incoming(), barcode)
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(uid)
+        && isValidId(uid)
+        && isValidBarcodeId(barcode)
+        && isValidCustomProduct(incoming(), barcode)
+        && incoming().barcode == existing().barcode
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'brand', 'category', 'mrp', 'sellingPrice', 'wholesaleCost', 'mfgDate', 'expiryDate', 'stockQty', 'unit', 'updatedAt']);
+      allow delete: if isOwner(uid) && isValidId(uid) && isValidBarcodeId(barcode);
+    }
+
+    match /retailers/{uid}/sales_bills/{billId} {
+      allow get: if isOwner(uid) && isValidId(uid) && isValidId(billId);
+      allow list: if isOwner(uid);
+      allow create: if isOwner(uid)
+        && isValidId(uid)
+        && isValidId(billId)
+        && isValidSalesBill(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isOwner(uid) && isValidId(uid) && isValidId(billId);
+    }
+
+    match /retailers/{uid}/wholesale_bills/{billId} {
+      allow get: if isOwner(uid) && isValidId(uid) && isValidId(billId);
+      allow list: if isOwner(uid);
+      allow create: if isOwner(uid)
+        && isValidId(uid)
+        && isValidId(billId)
+        && isValidWholesaleBill(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(uid)
+        && isValidId(uid)
+        && isValidId(billId)
+        && isValidWholesaleBill(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['supplierName', 'invoiceNo', 'date', 'items', 'totalAmount', 'updatedAt']);
+      allow delete: if isOwner(uid) && isValidId(uid) && isValidId(billId);
+    }
+
+    // 4. Manufacturer saved pincode clusters (private to owning active manufacturer)
+    function isValidPincodeCluster(data) {
+      return data.keys().hasAll(['name', 'pincodes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'pincodes', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.pincodes is list && data.pincodes.size() >= 1 && data.pincodes.size() <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{uid}/pincode_clusters/{clusterId} {
+      allow get: if isOwner(uid) && isActiveManufacturer() && isValidId(clusterId);
+      allow list: if isOwner(uid) && isActiveManufacturer();
+      allow create: if isOwner(uid)
+        && isActiveManufacturer()
+        && isValidId(clusterId)
+        && isValidPincodeCluster(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(uid)
+        && isActiveManufacturer()
+        && isValidId(clusterId)
+        && isValidPincodeCluster(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isOwner(uid) && isActiveManufacturer() && isValidId(clusterId);
+    }
+
+    // 5. Daily market sales telemetry rollup (retailers write own global_product sales; ONLY super_admin reads directly — manufacturers query via server k-anonymity API)
+    function isValidMarketSalesDaily(data) {
+      return data.keys().hasAll([
+          'dateKey',
+          'monthKey',
+          'retailerUid',
+          'shopName',
+          'shopCategory',
+          'state',
+          'city',
+          'pincode',
+          'barcode',
+          'productName',
+          'brand',
+          'companyName',
+          'category',
+          'subCategory',
+          'unit',
+          'mrp',
+          'unitsSold',
+          'revenue',
+          'mrpValue',
+          'billCount',
+          'avgSellingPrice',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'dateKey',
+          'monthKey',
+          'retailerUid',
+          'shopName',
+          'shopCategory',
+          'state',
+          'city',
+          'pincode',
+          'barcode',
+          'productName',
+          'brand',
+          'companyName',
+          'category',
+          'subCategory',
+          'unit',
+          'mrp',
+          'unitsSold',
+          'revenue',
+          'mrpValue',
+          'billCount',
+          'avgSellingPrice',
+          'updatedAt'
+        ])
+        && data.dateKey is string && data.dateKey.size() == 10
+        && data.monthKey is string && data.monthKey.size() == 7
+        && data.retailerUid is string && data.retailerUid == request.auth.uid
+        && data.shopName is string && data.shopName.size() <= 120
+        && data.shopCategory is string && data.shopCategory.size() <= 60
+        && data.state is string && data.state.size() <= 80
+        && data.city is string && data.city.size() <= 80
+        && data.pincode is string && data.pincode.size() <= 12
+        && data.barcode is string && isValidBarcodeId(data.barcode)
+        && data.productName is string && data.productName.size() <= 160
+        && data.brand is string && data.brand.size() <= 100
+        && data.companyName is string && data.companyName.size() <= 160
+        && data.category is string && data.category.size() <= 100
+        && data.subCategory is string && data.subCategory.size() <= 120
+        && data.unit is string && data.unit.size() <= 32
+        && (data.mrp is int || data.mrp is float) && data.mrp >= 0
+        && (data.unitsSold is int || data.unitsSold is float) && data.unitsSold >= 0
+        && (data.revenue is int || data.revenue is float) && data.revenue >= 0
+        && (data.mrpValue is int || data.mrpValue is float) && data.mrpValue >= 0
+        && (data.billCount is int || data.billCount is float) && data.billCount >= 0
+        && (data.avgSellingPrice is int || data.avgSellingPrice is float) && data.avgSellingPrice >= 0
+        && data.updatedAt is timestamp;
+    }
+
+    match /market_sales_daily/{docId} {
+      allow get: if isValidId(docId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+      allow create: if isSignedIn()
+        && isValidId(docId)
+        && isValidMarketSalesDaily(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(docId)
+        && existing().retailerUid == request.auth.uid
+        && isValidMarketSalesDaily(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if isSuperAdmin();
+    }
+  }
+}

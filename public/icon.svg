@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <rect x="0" y="0" width="512" height="512" rx="112" fill="#047857" />
+  <rect x="24" y="24" width="464" height="464" rx="92" fill="none" stroke="#10b981" stroke-opacity="0.35" stroke-width="4" />
+  <!-- Receipt / POS Frame -->
+  <rect x="112" y="96" width="288" height="320" rx="28" fill="#ffffff" />
+  <!-- Barcode Bars -->
+  <rect x="156" y="148" width="20" height="108" rx="4" fill="#0f172a" />
+  <rect x="188" y="148" width="10" height="108" rx="3" fill="#0f172a" />
+  <rect x="210" y="148" width="28" height="108" rx="4" fill="#0f172a" />
+  <rect x="250" y="148" width="12" height="108" rx="3" fill="#0f172a" />
+  <rect x="274" y="148" width="22" height="108" rx="4" fill="#0f172a" />
+  <rect x="308" y="148" width="10" height="108" rx="3" fill="#0f172a" />
+  <rect x="330" y="148" width="26" height="108" rx="4" fill="#0f172a" />
+  <!-- Summary Divider & Total Line -->
+  <line x1="156" y1="286" x2="356" y2="286" stroke="#cbd5e1" stroke-width="8" stroke-linecap="round" />
+  <rect x="156" y="316" width="118" height="20" rx="10" fill="#047857" />
+  <rect x="294" y="316" width="62" height="20" rx="10" fill="#10b981" />
+  <rect x="156" y="354" width="84" height="14" rx="7" fill="#94a3b8" />
+</svg>

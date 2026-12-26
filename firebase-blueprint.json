@@ -1,0 +1,771 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated account metadata, RBAC role, and optional retailer shop profile fields.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254,
+          "description": "Account email address."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["super_admin", "retailer", "reseller", "manufacturer"],
+          "description": "Access role determining dashboard and catalog permissions."
+        },
+        "shopName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Display name of the store or admin workspace."
+        },
+        "ownerName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Optional store owner name."
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 20,
+          "description": "Optional store phone number for receipts."
+        },
+        "shopCategory": {
+          "type": "string",
+          "enum": ["Kirana / Grocery", "Cosmetics & Beauty", "FMCG / General Store", "Medical / Wellness", "Other"],
+          "description": "Optional store category."
+        },
+        "address": {
+          "type": "string",
+          "maxLength": 240,
+          "description": "Optional street address for receipts."
+        },
+        "state": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Optional Indian state or UT name (auto-detected from pincode when empty)."
+        },
+        "city": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Optional city name."
+        },
+        "pincode": {
+          "type": "string",
+          "maxLength": 12,
+          "description": "Optional postal pincode."
+        },
+        "gstin": {
+          "type": "string",
+          "maxLength": 20,
+          "description": "Optional GSTIN number."
+        },
+        "receiptFooter": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Optional custom footer text printed at bottom of thermal receipts."
+        },
+        "referredByResellerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "UID of the reseller partner who referred this retailer."
+        },
+        "referredByCode": {
+          "type": "string",
+          "maxLength": 24,
+          "description": "Referral code entered during retailer sign-up."
+        },
+        "subscriptionStatus": {
+          "type": "string",
+          "enum": ["inactive", "pending_verification", "active", "expired"],
+          "description": "Retailer subscription status managed by Super Admin."
+        },
+        "subscriptionPlan": {
+          "type": "string",
+          "enum": ["monthly", "yearly"],
+          "description": "Active or last selected subscription plan."
+        },
+        "subscriptionStartAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when subscription started."
+        },
+        "subscriptionExpiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when subscription expires."
+        },
+        "fullName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Full name for reseller partner accounts."
+        },
+        "upiId": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Reseller payout UPI ID."
+        },
+        "referralCode": {
+          "type": "string",
+          "maxLength": 24,
+          "description": "Unique uppercase referral code owned by reseller."
+        },
+        "resellerStatus": {
+          "type": "string",
+          "enum": ["active", "suspended"],
+          "description": "Partner account status managed by Super Admin."
+        },
+        "assignedCompanyName": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Exact companyName scope assigned by Super Admin to a manufacturer."
+        },
+        "assignedBrands": {
+          "type": "array",
+          "description": "Exact brand names assigned by Super Admin to a manufacturer."
+        },
+        "manufacturerStatus": {
+          "type": "string",
+          "enum": ["pending_approval", "active", "suspended"],
+          "description": "Approval state of a manufacturer portal account."
+        },
+        "contactPerson": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Manufacturer contact person name."
+        },
+        "contactPhone": {
+          "type": "string",
+          "maxLength": 20,
+          "description": "Manufacturer contact phone number."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the account profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the account profile was last updated."
+        }
+      },
+      "required": ["email", "role", "shopName", "createdAt", "updatedAt"]
+    },
+    "GlobalProduct": {
+      "title": "GlobalProduct",
+      "description": "Master catalog item written only by super admins and streamed in real time to all retailers.",
+      "type": "object",
+      "properties": {
+        "barcode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique sanitized barcode serving as the document ID."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Product name."
+        },
+        "brand": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Brand or manufacturer name."
+        },
+        "companyName": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Optional parent/legal company name extracted from manufacturer/marketer attributes or entered manually."
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Product category."
+        },
+        "mrp": {
+          "type": "number",
+          "description": "Maximum Retail Price in INR."
+        },
+        "basePrice": {
+          "type": "number",
+          "description": "Suggested base/wholesale price in INR."
+        },
+        "mfgDate": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Manufacturing date string."
+        },
+        "expiryDate": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Expiry date string."
+        },
+        "unit": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Unit of measure (e.g., pcs, ml, g, kg, pack)."
+        },
+        "subCategory": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Optional sub-category classification."
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Optional primary product image URL."
+        },
+        "images": {
+          "type": "array",
+          "description": "Optional bounded gallery URLs (up to 12)."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 2000,
+          "description": "Optional product description."
+        },
+        "highlights": {
+          "type": "array",
+          "description": "Optional product highlight strings (up to 20)."
+        },
+        "attributes": {
+          "type": "object",
+          "description": "Optional key-value catalog attributes (Shelf Life, Manufacturer, FSSAI License, Origin, etc.)."
+        },
+        "shelfLife": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Optional extracted shelf life text."
+        },
+        "source": {
+          "type": "string",
+          "enum": ["manual", "excel", "blinkit_datablue"],
+          "description": "Origin of the global product entry."
+        },
+        "sourceProductId": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "External Blinkit product ID for deduplication."
+        },
+        "sourceVariantId": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "External Blinkit variant ID."
+        },
+        "sourceUrl": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "External Blinkit product URL."
+        },
+        "barcodeStatus": {
+          "type": "string",
+          "enum": ["verified_ean", "manual", "missing"],
+          "description": "Verification status of the product barcode."
+        },
+        "variantGroupId": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Optional shared group slug linking sibling pack-size variations across separate barcode documents."
+        },
+        "variantLabel": {
+          "type": "string",
+          "maxLength": 48,
+          "description": "Optional pack-size variation label (e.g., 500 ml, 1 ltr)."
+        },
+        "inlineVariants": {
+          "type": "array",
+          "description": "Optional list of pack variations sharing the same barcode (max 20)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest update."
+        }
+      },
+      "required": ["barcode", "name", "brand", "category", "mrp", "basePrice", "mfgDate", "expiryDate", "unit", "updatedAt"]
+    },
+    "RetailerOverride": {
+      "title": "RetailerOverride",
+      "description": "Retailer-specific selling price, wholesale cost, and stock quantity for a global catalog barcode.",
+      "type": "object",
+      "properties": {
+        "barcode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Barcode matching the global product document ID."
+        },
+        "sellingPrice": {
+          "type": "number",
+          "description": "Retailer's selling price in INR."
+        },
+        "wholesaleCost": {
+          "type": "number",
+          "description": "Latest wholesale unit cost in INR."
+        },
+        "stockQty": {
+          "type": "number",
+          "description": "Current stock quantity on hand."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest override update."
+        }
+      },
+      "required": ["barcode", "sellingPrice", "wholesaleCost", "stockQty", "updatedAt"]
+    },
+    "CustomProduct": {
+      "title": "CustomProduct",
+      "description": "Private SKU owned exclusively by a single retailer.",
+      "type": "object",
+      "properties": {
+        "barcode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Barcode serving as document ID within the retailer's custom_products collection."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Product name."
+        },
+        "brand": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Brand name."
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Product category."
+        },
+        "mrp": {
+          "type": "number",
+          "description": "Maximum Retail Price in INR."
+        },
+        "sellingPrice": {
+          "type": "number",
+          "description": "Selling price in INR."
+        },
+        "wholesaleCost": {
+          "type": "number",
+          "description": "Wholesale cost price in INR."
+        },
+        "mfgDate": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Manufacturing date string."
+        },
+        "expiryDate": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Expiry date string."
+        },
+        "stockQty": {
+          "type": "number",
+          "description": "Current stock quantity on hand."
+        },
+        "unit": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Unit of measure."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest update."
+        }
+      },
+      "required": ["barcode", "name", "brand", "category", "mrp", "sellingPrice", "wholesaleCost", "mfgDate", "expiryDate", "stockQty", "unit", "updatedAt"]
+    },
+    "SalesBill": {
+      "title": "SalesBill",
+      "description": "Saved POS retail sale bill with line items, totals, cost, profit, and payment mode.",
+      "type": "object",
+      "properties": {
+        "billNo": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Sequential or formatted bill identifier."
+        },
+        "items": {
+          "type": "array",
+          "description": "Bounded array (1 to 100) of sold line items."
+        },
+        "grandTotal": {
+          "type": "number",
+          "description": "Total revenue collected for the bill in INR."
+        },
+        "totalCost": {
+          "type": "number",
+          "description": "Total cost of goods sold for the bill in INR."
+        },
+        "profit": {
+          "type": "number",
+          "description": "Gross profit (grandTotal - totalCost) in INR."
+        },
+        "paymentMode": {
+          "type": "string",
+          "enum": ["Cash", "UPI", "Card"],
+          "description": "Payment method used for the bill."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the bill was saved."
+        }
+      },
+      "required": ["billNo", "items", "grandTotal", "totalCost", "profit", "paymentMode", "createdAt"]
+    },
+    "WholesaleBill": {
+      "title": "WholesaleBill",
+      "description": "Supplier purchase invoice recorded by a retailer.",
+      "type": "object",
+      "properties": {
+        "supplierName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Distributor or supplier name."
+        },
+        "invoiceNo": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Distributor invoice number."
+        },
+        "date": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "description": "Invoice date (YYYY-MM-DD)."
+        },
+        "items": {
+          "type": "array",
+          "description": "Bounded array (1 to 100) of purchased line items."
+        },
+        "totalAmount": {
+          "type": "number",
+          "description": "Total purchase invoice amount in INR."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": ["supplierName", "invoiceNo", "date", "items", "totalAmount", "createdAt", "updatedAt"]
+    },
+    "ManufacturerInquiry": {
+      "title": "ManufacturerInquiry",
+      "description": "Public brand/manufacturer catalog submission inquiry reviewed by Super Admin.",
+      "type": "object",
+      "properties": {
+        "brandName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Company or brand name."
+        },
+        "contactName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Contact person name."
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 24,
+          "description": "Phone or WhatsApp number."
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 254,
+          "description": "Optional contact email."
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Primary product category."
+        },
+        "skuCount": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Approximate number of SKUs."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional notes from the brand."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["new", "contacted", "listed"],
+          "description": "Review workflow status managed by Super Admin."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when inquiry was submitted."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when inquiry was updated."
+        }
+      },
+      "required": ["brandName", "contactName", "phone", "email", "category", "skuCount", "notes", "status", "createdAt", "updatedAt"]
+    },
+    "LandingPageConfig": {
+      "title": "LandingPageConfig",
+      "description": "Single-document CMS configuration for the public QuickBill POS landing page stored at site_config/landing_page.",
+      "type": "object",
+      "properties": {
+        "brand": {
+          "type": "object",
+          "description": "Brand identity and support contact details (appName, tagline, supportEmail, supportWhatsapp, footerText)."
+        },
+        "announcement": {
+          "type": "object",
+          "description": "Optional top announcement banner flag and text."
+        },
+        "hero": {
+          "type": "object",
+          "description": "Hero badge, headline, subheadline, and primary/secondary CTA labels."
+        },
+        "retailers": {
+          "type": "object",
+          "description": "For Retailers section visibility toggle, headings, and feature card list."
+        },
+        "manufacturers": {
+          "type": "object",
+          "description": "For Manufacturers section visibility, headings, benefits, Excel column labels, inquiry form toggle, and success copy."
+        },
+        "howItWorks": {
+          "type": "object",
+          "description": "How It Works section visibility, heading, and numbered step items."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest published CMS update."
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 254,
+          "description": "Email of the Super Admin who published the configuration."
+        }
+      },
+      "required": ["brand", "announcement", "hero", "retailers", "manufacturers", "howItWorks", "updatedAt", "updatedBy"]
+    },
+    "SubscriptionConfig": {
+      "title": "SubscriptionConfig",
+      "description": "Central live pricing, commission %, UPI details, paywall toggle, and YouTube training URLs stored at site_config/subscription_config.",
+      "type": "object",
+      "properties": {
+        "monthlyPrice": { "type": "number", "description": "Monthly retailer fee in INR." },
+        "yearlyDiscountPercent": { "type": "number", "description": "Yearly discount percentage (0-90)." },
+        "resellerCommissionPercent": { "type": "number", "description": "Reseller commission percentage (0-80)." },
+        "companyUpiId": { "type": "string", "maxLength": 100, "description": "Company receiving UPI ID." },
+        "companyUpiName": { "type": "string", "maxLength": 80, "description": "Payee display name for UPI QR." },
+        "enforcePaywall": { "type": "boolean", "description": "Enforce subscription check before POS access." },
+        "freeTrialDays": { "type": "number", "description": "Optional free trial window in days." },
+        "retailerTrainingVideoUrl": { "type": "string", "maxLength": 300, "description": "Optional YouTube link for retailers." },
+        "resellerTrainingVideoUrl": { "type": "string", "maxLength": 300, "description": "Optional YouTube link for resellers." },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 254 }
+      },
+      "required": ["monthlyPrice", "yearlyDiscountPercent", "resellerCommissionPercent", "companyUpiId", "companyUpiName", "enforcePaywall", "freeTrialDays", "retailerTrainingVideoUrl", "resellerTrainingVideoUrl", "updatedAt", "updatedBy"]
+    },
+    "ResellerCmsConfig": {
+      "title": "ResellerCmsConfig",
+      "description": "Public Reseller Partner Program page CMS stored at site_config/reseller_cms.",
+      "type": "object",
+      "properties": {
+        "hero": { "type": "object", "description": "Hero copy and CTAs." },
+        "calculator": { "type": "object", "description": "Earnings calculator heading, labels, and team presets." },
+        "benefits": { "type": "object", "description": "Partner benefits section." },
+        "howItWorks": { "type": "object", "description": "3-step payout guide." },
+        "training": { "type": "object", "description": "Partner training video section title & description." },
+        "faqs": { "type": "object", "description": "Partner FAQs." },
+        "ctaBanner": { "type": "object", "description": "Bottom CTA banner." },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 254 }
+      },
+      "required": ["hero", "calculator", "benefits", "howItWorks", "training", "faqs", "ctaBanner", "updatedAt", "updatedBy"]
+    },
+    "ReferralCode": {
+      "title": "ReferralCode",
+      "description": "Public referral code lookup table mapping uppercase codes to reseller UIDs.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 4, "maxLength": 24 },
+        "resellerUid": { "type": "string", "maxLength": 128 },
+        "resellerName": { "type": "string", "maxLength": 120 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "resellerUid", "resellerName", "active", "createdAt"]
+    },
+    "SubscriptionPayment": {
+      "title": "SubscriptionPayment",
+      "description": "Retailer UPI subscription payment submission reviewed by Super Admin.",
+      "type": "object",
+      "properties": {
+        "retailerUid": { "type": "string", "maxLength": 128 },
+        "shopName": { "type": "string", "maxLength": 120 },
+        "retailerEmail": { "type": "string", "maxLength": 254 },
+        "retailerPhone": { "type": "string", "maxLength": 24 },
+        "planType": { "type": "string", "enum": ["monthly", "yearly"] },
+        "amountPaid": { "type": "number" },
+        "upiIdPaidTo": { "type": "string", "maxLength": 100 },
+        "utrNumber": { "type": "string", "minLength": 6, "maxLength": 40 },
+        "payerUpiId": { "type": "string", "maxLength": 100 },
+        "referredByResellerUid": { "type": "string", "maxLength": 128 },
+        "referredByCode": { "type": "string", "maxLength": 24 },
+        "commissionPercent": { "type": "number" },
+        "commissionAmount": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "adminNote": { "type": "string", "maxLength": 300 },
+        "submittedAt": { "type": "string", "format": "date-time" },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "reviewedBy": { "type": "string", "maxLength": 254 }
+      },
+      "required": ["retailerUid", "shopName", "retailerEmail", "retailerPhone", "planType", "amountPaid", "upiIdPaidTo", "utrNumber", "commissionPercent", "commissionAmount", "status", "submittedAt"]
+    },
+    "ResellerCommission": {
+      "title": "ResellerCommission",
+      "description": "Commission ledger entry created automatically when a referred retailer payment is approved.",
+      "type": "object",
+      "properties": {
+        "resellerUid": { "type": "string", "maxLength": 128 },
+        "resellerName": { "type": "string", "maxLength": 120 },
+        "resellerUpiId": { "type": "string", "maxLength": 100 },
+        "retailerUid": { "type": "string", "maxLength": 128 },
+        "shopName": { "type": "string", "maxLength": 120 },
+        "paymentId": { "type": "string", "maxLength": 128 },
+        "planType": { "type": "string", "enum": ["monthly", "yearly"] },
+        "retailAmountPaid": { "type": "number" },
+        "commissionPercent": { "type": "number" },
+        "commissionAmount": { "type": "number" },
+        "payoutStatus": { "type": "string", "enum": ["pending", "paid"] },
+        "payoutUtr": { "type": "string", "maxLength": 40 },
+        "paidAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["resellerUid", "resellerName", "resellerUpiId", "retailerUid", "shopName", "paymentId", "planType", "retailAmountPaid", "commissionPercent", "commissionAmount", "payoutStatus", "createdAt"]
+    },
+    "MarketSalesDaily": {
+      "title": "MarketSalesDaily",
+      "description": "Compact daily sell-out rollup per retailer and global_product barcode used strictly by server-side k-anonymized intelligence queries.",
+      "type": "object",
+      "properties": {
+        "dateKey": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "monthKey": { "type": "string", "minLength": 7, "maxLength": 7 },
+        "retailerUid": { "type": "string", "maxLength": 128 },
+        "shopName": { "type": "string", "maxLength": 120 },
+        "shopCategory": { "type": "string", "maxLength": 60 },
+        "state": { "type": "string", "maxLength": 80 },
+        "city": { "type": "string", "maxLength": 80 },
+        "pincode": { "type": "string", "maxLength": 12 },
+        "barcode": { "type": "string", "maxLength": 64 },
+        "productName": { "type": "string", "maxLength": 160 },
+        "brand": { "type": "string", "maxLength": 100 },
+        "companyName": { "type": "string", "maxLength": 160 },
+        "category": { "type": "string", "maxLength": 100 },
+        "subCategory": { "type": "string", "maxLength": 120 },
+        "unit": { "type": "string", "maxLength": 32 },
+        "mrp": { "type": "number" },
+        "unitsSold": { "type": "number" },
+        "revenue": { "type": "number" },
+        "mrpValue": { "type": "number" },
+        "billCount": { "type": "number" },
+        "avgSellingPrice": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["dateKey", "monthKey", "retailerUid", "shopName", "shopCategory", "state", "city", "pincode", "barcode", "productName", "brand", "companyName", "category", "subCategory", "unit", "mrp", "unitsSold", "revenue", "mrpValue", "billCount", "avgSellingPrice", "updatedAt"]
+    },
+    "PincodeCluster": {
+      "title": "PincodeCluster",
+      "description": "Named group of 6-digit Indian pincodes saved by an active manufacturer for repeatable intelligence filtering.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "pincodes": { "type": "array", "description": "Array of valid 6-digit pincode strings (max 100)." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "pincodes", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profile document storing role, email, shop details, subscription status, and reseller profile."
+    },
+    "/global_products/{barcode}": {
+      "schema": { "$ref": "#/entities/GlobalProduct" },
+      "description": "Global master catalog written by super_admin and read in real time by all authenticated users."
+    },
+    "/manufacturer_inquiries/{inquiryId}": {
+      "schema": { "$ref": "#/entities/ManufacturerInquiry" },
+      "description": "Publicly creatable brand catalog inquiries readable and manageable only by super_admin."
+    },
+    "/site_config/{docId}": {
+      "schema": { "$ref": "#/entities/LandingPageConfig" },
+      "description": "Publicly readable config docs (landing_page, reseller_cms, subscription_config) writable only by super_admin."
+    },
+    "/referral_codes/{code}": {
+      "schema": { "$ref": "#/entities/ReferralCode" },
+      "description": "Publicly readable referral code lookup mapping to reseller UIDs."
+    },
+    "/subscription_payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/SubscriptionPayment" },
+      "description": "Retailer UPI subscription payment submissions reviewed by super_admin."
+    },
+    "/reseller_commissions/{commissionId}": {
+      "schema": { "$ref": "#/entities/ResellerCommission" },
+      "description": "Reseller commission payout ledger readable by owning reseller and super_admin."
+    },
+    "/retailers/{uid}/overrides/{barcode}": {
+      "schema": { "$ref": "#/entities/RetailerOverride" },
+      "description": "Retailer-private selling price, wholesale cost, and stock quantity for a global barcode."
+    },
+    "/retailers/{uid}/custom_products/{barcode}": {
+      "schema": { "$ref": "#/entities/CustomProduct" },
+      "description": "Retailer-private custom SKUs."
+    },
+    "/retailers/{uid}/sales_bills/{billId}": {
+      "schema": { "$ref": "#/entities/SalesBill" },
+      "description": "Retailer-private POS sales bills."
+    },
+    "/retailers/{uid}/wholesale_bills/{billId}": {
+      "schema": { "$ref": "#/entities/WholesaleBill" },
+      "description": "Retailer-private wholesale purchase invoices."
+    },
+    "/users/{uid}/pincode_clusters/{clusterId}": {
+      "schema": { "$ref": "#/entities/PincodeCluster" },
+      "description": "Saved custom pincode clusters owned by an active manufacturer."
+    },
+    "/market_sales_daily/{docId}": {
+      "schema": { "$ref": "#/entities/MarketSalesDaily" },
+      "description": "Daily sell-out telemetry rollup writable by owning retailer and readable directly only by super_admin (manufacturers query via server k-anonymity API)."
+    }
+  }
+}

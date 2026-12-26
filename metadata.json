@@ -1,0 +1,8 @@
+{
+  "name": "QuickBill Global",
+  "description": "Fast, lightweight Global Inventory & Retail POS Billing web app for small Indian retailers with real-time catalog sync, barcode scanning, wholesale tracking, and profit & loss ledger.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

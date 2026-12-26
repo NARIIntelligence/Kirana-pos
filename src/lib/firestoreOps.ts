@@ -1,0 +1,1880 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  increment,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  writeBatch,
+} from 'firebase/firestore';
+import {
+  CustomProduct,
+  ExcelCatalogRow,
+  FIELD_LIMITS,
+  GlobalProduct,
+  InlineVariant,
+  InquiryStatus,
+  LandingPageConfig,
+  ManufacturerCmsConfig,
+  ManufacturerInquiryInput,
+  ManufacturerSignupInput,
+  ManufacturerStatus,
+  MergedProduct,
+  PaymentMode,
+  PincodeCluster,
+  ReferralCodeDoc,
+  ResellerCmsConfig,
+  ResellerCommission,
+  ResellerProfileInput,
+  ResellerStatus,
+  RetailerOverride,
+  RetailerProfileInput,
+  SalesBill,
+  SalesBillItem,
+  SHOP_CATEGORIES,
+  ShopCategory,
+  SUBSCRIPTION_LIMITS,
+  SubscriptionConfig,
+  SubscriptionPayment,
+  SubscriptionPlan,
+  SubscriptionStatus,
+  UserProfile,
+  UserRole,
+  WholesaleBill,
+  WholesaleBillItem,
+} from '../types/models';
+import {
+  sanitizeHttpsUrl,
+  sanitizeImageList,
+} from '../utils/blinkitNormalizer';
+import { computeSalesTotals, computeWholesaleStockDeltas, computeWholesaleTotal } from '../utils/billing';
+import { clampText, round2 } from '../utils/format';
+import { GlobalProductInput, sanitizeBarcode } from '../utils/inventory';
+import { extractCompanyName } from '../utils/companyExtractor';
+import { normalizePincode, parsePincodeList, resolveRetailerState } from '../utils/indianGeo';
+import { normalizeBrandList, normalizeKeywordList } from '../utils/manufacturerScope';
+import { clampUtf8, DEFAULT_LANDING_CONFIG, validateLandingConfig } from '../utils/landingDefaults';
+import {
+  DEFAULT_MANUFACTURER_CMS_CONFIG,
+  validateManufacturerCmsConfig,
+} from '../utils/manufacturerCmsDefaults';
+import { sanitizeProductAttributes } from '../utils/productSanitizer';
+import { validateManufacturerInquiry, validateRetailerProfile } from '../utils/profile';
+import {
+  DEFAULT_RESELLER_CMS_CONFIG,
+  validateResellerCmsConfig,
+} from '../utils/resellerCmsDefaults';
+import {
+  computeCommissionAmount,
+  computeExtendedExpiryMs,
+  generateReferralCode,
+  isValidReferralCode,
+  isValidUpiId,
+  isValidUtrNumber,
+  normalizeReferralCode,
+  validateSubscriptionConfig,
+} from '../utils/subscription';
+import { db } from './firebase';
+import { handleFirestoreError, OperationType } from './firestoreErrors';
+
+const BOOTSTRAPPED_ADMIN_EMAIL = 'houseofnari797@gmail.com';
+const MAX_BATCH_SIZE = 400;
+
+export function timestampToMs(value: unknown): number {
+  if (value instanceof Timestamp) return value.toMillis();
+  if (typeof value === 'object' && value !== null && 'seconds' in value) {
+    const sec = Number((value as { seconds?: unknown }).seconds ?? 0);
+    return Number.isFinite(sec) ? sec * 1000 : 0;
+  }
+  return 0;
+}
+
+export function mapUserProfileData(uid: string, d: Record<string, unknown>): UserProfile {
+  const rawCategory = typeof d.shopCategory === 'string' ? d.shopCategory : '';
+  const shopCategory: ShopCategory | '' = SHOP_CATEGORIES.includes(rawCategory as ShopCategory)
+    ? (rawCategory as ShopCategory)
+    : '';
+
+  const role: UserRole =
+    d.role === 'super_admin'
+      ? 'super_admin'
+      : d.role === 'reseller'
+        ? 'reseller'
+        : d.role === 'manufacturer'
+          ? 'manufacturer'
+          : 'retailer';
+
+  const rawSubStatus = d.subscriptionStatus;
+  const subscriptionStatus: SubscriptionStatus | undefined =
+    rawSubStatus === 'inactive' ||
+    rawSubStatus === 'pending_verification' ||
+    rawSubStatus === 'active' ||
+    rawSubStatus === 'expired'
+      ? rawSubStatus
+      : undefined;
+
+  const subscriptionPlan: SubscriptionPlan | undefined =
+    d.subscriptionPlan === 'monthly' || d.subscriptionPlan === 'yearly'
+      ? d.subscriptionPlan
+      : undefined;
+
+  const resellerStatus: ResellerStatus | undefined =
+    d.resellerStatus === 'active' || d.resellerStatus === 'suspended'
+      ? d.resellerStatus
+      : undefined;
+
+  const rawMfgStatus = d.manufacturerStatus;
+  const manufacturerStatus: ManufacturerStatus | undefined =
+    rawMfgStatus === 'pending_approval' ||
+    rawMfgStatus === 'active' ||
+    rawMfgStatus === 'suspended'
+      ? rawMfgStatus
+      : undefined;
+
+  const assignedBrands = Array.isArray(d.assignedBrands)
+    ? normalizeBrandList(d.assignedBrands.filter((b): b is string => typeof b === 'string'))
+    : undefined;
+
+  const approvedKeywords = Array.isArray(d.approvedKeywords)
+    ? normalizeKeywordList(d.approvedKeywords.filter((k): k is string => typeof k === 'string'))
+    : undefined;
+
+  const excludedKeywords = Array.isArray(d.excludedKeywords)
+    ? normalizeKeywordList(d.excludedKeywords.filter((k): k is string => typeof k === 'string'))
+    : undefined;
+
+  const subStartMs = timestampToMs(d.subscriptionStartAt);
+  const subExpiresMs = timestampToMs(d.subscriptionExpiresAt);
+
+  return {
+    uid,
+    email: String(d.email ?? ''),
+    role,
+    shopName: String(d.shopName ?? ''),
+    ownerName: d.ownerName ? String(d.ownerName) : '',
+    phone: d.phone ? String(d.phone) : '',
+    shopCategory,
+    address: d.address ? String(d.address) : '',
+    state: d.state ? String(d.state) : '',
+    city: d.city ? String(d.city) : '',
+    pincode: d.pincode ? String(d.pincode) : '',
+    gstin: d.gstin ? String(d.gstin) : '',
+    receiptFooter: d.receiptFooter ? String(d.receiptFooter) : '',
+    referredByResellerUid: d.referredByResellerUid ? String(d.referredByResellerUid) : undefined,
+    referredByCode: d.referredByCode ? String(d.referredByCode) : undefined,
+    subscriptionStatus,
+    subscriptionPlan,
+    subscriptionStartAtMs: subStartMs > 0 ? subStartMs : undefined,
+    subscriptionExpiresAtMs: subExpiresMs > 0 ? subExpiresMs : undefined,
+    fullName: d.fullName ? String(d.fullName) : undefined,
+    upiId: d.upiId ? String(d.upiId) : undefined,
+    referralCode: d.referralCode ? String(d.referralCode) : undefined,
+    resellerStatus,
+    assignedCompanyName: d.assignedCompanyName ? String(d.assignedCompanyName) : undefined,
+    assignedBrands,
+    approvedKeywords,
+    excludedKeywords,
+    manufacturerStatus,
+    contactPerson: d.contactPerson ? String(d.contactPerson) : undefined,
+    contactPhone: d.contactPhone ? String(d.contactPhone) : undefined,
+    createdAtMs: timestampToMs(d.createdAt),
+    updatedAtMs: timestampToMs(d.updatedAt),
+  };
+}
+
+export async function fetchUserProfile(uid: string): Promise<UserProfile | null> {
+  const path = `users/${uid}`;
+  try {
+    const snap = await getDoc(doc(db, 'users', uid));
+    if (!snap.exists()) return null;
+    return mapUserProfileData(uid, snap.data() as Record<string, unknown>);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function lookupReferralCode(rawCode: string): Promise<ReferralCodeDoc | null> {
+  const code = normalizeReferralCode(rawCode);
+  if (!code || !isValidReferralCode(code)) return null;
+  const path = `referral_codes/${code}`;
+  try {
+    const snap = await getDoc(doc(db, 'referral_codes', code));
+    if (!snap.exists()) return null;
+    const d = snap.data() as Record<string, unknown>;
+    if (d.active !== true) return null;
+    return {
+      code: String(d.code ?? code),
+      resellerUid: String(d.resellerUid ?? ''),
+      resellerName: String(d.resellerName ?? ''),
+      active: Boolean(d.active),
+      createdAtMs: timestampToMs(d.createdAt),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export interface EnsureUserProfileOptions {
+  requestedShopName?: string;
+  isGoogleVerifiedAdmin?: boolean;
+  referredByResellerUid?: string;
+  referredByCode?: string;
+  role?: 'retailer' | 'reseller' | 'manufacturer';
+  resellerInput?: ResellerProfileInput;
+  manufacturerInput?: ManufacturerSignupInput;
+}
+
+const inFlightEnsureByUid = new Map<string, Promise<UserProfile>>();
+
+async function reserveUniqueReferralCode(fullName: string, uid: string): Promise<string> {
+  let referralCode = '';
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const suffix =
+      attempt === 0
+        ? uid.slice(-4)
+        : `${uid.slice(-2)}${Math.random().toString(36).slice(2, 5)}`;
+    const candidate = generateReferralCode(fullName, suffix);
+    const refSnap = await getDoc(doc(db, 'referral_codes', candidate));
+    if (!refSnap.exists()) {
+      referralCode = candidate;
+      break;
+    }
+  }
+  if (!referralCode) {
+    referralCode = normalizeReferralCode(
+      `QB-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`,
+    );
+  }
+  return referralCode;
+}
+
+async function ensureUserProfileInternal(
+  uid: string,
+  email: string,
+  emailVerified: boolean,
+  requestedShopName?: string,
+  isGoogleVerifiedAdmin = false,
+  options?: EnsureUserProfileOptions,
+): Promise<UserProfile> {
+  const existing = await fetchUserProfile(uid);
+  if (existing) return existing;
+
+  const normalizedEmail = clampText(email, 254);
+  const isAdmin =
+    isGoogleVerifiedAdmin ||
+    Boolean(options?.isGoogleVerifiedAdmin) ||
+    (emailVerified && normalizedEmail.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL);
+
+  const requestedRole: UserRole =
+    options?.role === 'reseller' && !isAdmin
+      ? 'reseller'
+      : options?.role === 'manufacturer' && !isAdmin
+        ? 'manufacturer'
+        : 'retailer';
+  const role: UserRole = isAdmin ? 'super_admin' : requestedRole;
+  const path = `users/${uid}`;
+
+  if (role === 'manufacturer') {
+    const mfg = options?.manufacturerInput;
+    const requestedCompany = clampText(
+      mfg?.companyName || requestedShopName || 'Manufacturer Account',
+      FIELD_LIMITS.SHOP_NAME_MAX,
+    );
+    const contactPerson = clampText(mfg?.contactPerson || '', FIELD_LIMITS.OWNER_NAME_MAX);
+    const contactPhone = clampText(mfg?.contactPhone || '', FIELD_LIMITS.PHONE_MAX);
+    const payload: Record<string, unknown> = {
+      email: normalizedEmail,
+      role: 'manufacturer',
+      shopName: requestedCompany || 'Manufacturer Account',
+      assignedCompanyName: '',
+      assignedBrands: [],
+      approvedKeywords: [],
+      excludedKeywords: [],
+      manufacturerStatus: 'pending_approval',
+      contactPerson,
+      contactPhone,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    try {
+      await setDoc(doc(db, 'users', uid), payload);
+      const now = Date.now();
+      return {
+        uid,
+        email: normalizedEmail,
+        role: 'manufacturer',
+        shopName: requestedCompany || 'Manufacturer Account',
+        assignedCompanyName: '',
+        assignedBrands: [],
+        manufacturerStatus: 'pending_approval',
+        contactPerson,
+        contactPhone,
+        createdAtMs: now,
+        updatedAtMs: now,
+      };
+    } catch (error) {
+      const racedExisting = await fetchUserProfile(uid).catch(() => null);
+      if (racedExisting) return racedExisting;
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  }
+
+  if (role === 'reseller') {
+    const input = options?.resellerInput;
+    const fullName = clampText(
+      input?.fullName || requestedShopName || 'QuickBill Partner',
+      SUBSCRIPTION_LIMITS.FULL_NAME_MAX,
+    );
+    const phone = clampText(input?.phone || '', FIELD_LIMITS.PHONE_MAX);
+    const city = clampText(input?.city || '', FIELD_LIMITS.CITY_MAX);
+    const upiId = clampText(input?.upiId || '', SUBSCRIPTION_LIMITS.UPI_ID_MAX);
+    if (!fullName) throw new Error('Full name is required.');
+    if (upiId && !isValidUpiId(upiId)) {
+      throw new Error('Enter a valid payout UPI ID (e.g., name@upi).');
+    }
+
+    // Reserve a unique referral code atomically with the reseller profile.
+    const referralCode = await reserveUniqueReferralCode(fullName, uid);
+
+    const shopName = clampText(`Partner — ${fullName}`, FIELD_LIMITS.SHOP_NAME_MAX);
+    const payload: Record<string, unknown> = {
+      email: normalizedEmail,
+      role: 'reseller',
+      shopName,
+      fullName,
+      phone,
+      city,
+      upiId,
+      referralCode,
+      resellerStatus: 'active',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    try {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'users', uid), payload);
+      batch.set(doc(db, 'referral_codes', referralCode), {
+        code: referralCode,
+        resellerUid: uid,
+        resellerName: fullName,
+        active: true,
+        createdAt: serverTimestamp(),
+      });
+      await batch.commit();
+      const now = Date.now();
+      return {
+        uid,
+        email: normalizedEmail,
+        role: 'reseller',
+        shopName,
+        fullName,
+        phone,
+        city,
+        upiId,
+        referralCode,
+        resellerStatus: 'active',
+        createdAtMs: now,
+        updatedAtMs: now,
+      };
+    } catch (error) {
+      const racedExisting = await fetchUserProfile(uid).catch(() => null);
+      if (racedExisting) return racedExisting;
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  }
+
+  const shopName = clampText(
+    options?.requestedShopName ||
+      requestedShopName ||
+      (isAdmin ? 'Catalog Administration' : 'My Retail Store'),
+    FIELD_LIMITS.SHOP_NAME_MAX,
+  );
+
+  const payload: Record<string, unknown> = {
+    email: normalizedEmail,
+    role,
+    shopName,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (role === 'retailer') {
+    payload.subscriptionStatus = 'inactive';
+    if (options?.referredByResellerUid && options?.referredByCode) {
+      payload.referredByResellerUid = clampText(options.referredByResellerUid, 128);
+      payload.referredByCode = normalizeReferralCode(options.referredByCode);
+    }
+  }
+
+  try {
+    await setDoc(doc(db, 'users', uid), payload);
+    const now = Date.now();
+    return {
+      uid,
+      email: normalizedEmail,
+      role,
+      shopName,
+      ...(role === 'retailer'
+        ? {
+            subscriptionStatus: 'inactive' as SubscriptionStatus,
+            ...(options?.referredByResellerUid && options?.referredByCode
+              ? {
+                  referredByResellerUid: clampText(options.referredByResellerUid, 128),
+                  referredByCode: normalizeReferralCode(options.referredByCode),
+                }
+              : {}),
+          }
+        : {}),
+      createdAtMs: now,
+      updatedAtMs: now,
+    };
+  } catch (error) {
+    const racedExisting = await fetchUserProfile(uid).catch(() => null);
+    if (racedExisting) return racedExisting;
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function ensureUserProfile(
+  uid: string,
+  email: string,
+  emailVerified: boolean,
+  requestedShopName?: string,
+  isGoogleVerifiedAdmin = false,
+  options?: EnsureUserProfileOptions,
+): Promise<UserProfile> {
+  const inflight = inFlightEnsureByUid.get(uid);
+  if (inflight) return inflight;
+
+  const task = ensureUserProfileInternal(
+    uid,
+    email,
+    emailVerified,
+    requestedShopName,
+    isGoogleVerifiedAdmin,
+    options,
+  ).finally(() => {
+    inFlightEnsureByUid.delete(uid);
+  });
+
+  inFlightEnsureByUid.set(uid, task);
+  return task;
+}
+
+export async function updateShopName(uid: string, shopName: string): Promise<void> {
+  const cleanName = clampText(shopName, FIELD_LIMITS.SHOP_NAME_MAX);
+  if (!cleanName) throw new Error('Shop name cannot be empty.');
+  const path = `users/${uid}`;
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      shopName: cleanName,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function saveRetailerProfile(
+  uid: string,
+  input: RetailerProfileInput,
+): Promise<RetailerProfileInput> {
+  const result = validateRetailerProfile(input);
+  if (!result.ok) {
+    throw new Error(result.error);
+  }
+  const path = `users/${uid}`;
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      shopName: result.data.shopName,
+      ownerName: result.data.ownerName,
+      phone: result.data.phone,
+      shopCategory: result.data.shopCategory,
+      address: result.data.address,
+      state: result.data.state || '',
+      city: result.data.city,
+      pincode: result.data.pincode,
+      gstin: result.data.gstin,
+      receiptFooter: result.data.receiptFooter,
+      updatedAt: serverTimestamp(),
+    });
+    return result.data;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function submitManufacturerInquiry(
+  input: ManufacturerInquiryInput,
+): Promise<string> {
+  const result = validateManufacturerInquiry(input);
+  if (!result.ok) {
+    throw new Error(result.error);
+  }
+  const inquiryRef = doc(collection(db, 'manufacturer_inquiries'));
+  const path = `manufacturer_inquiries/${inquiryRef.id}`;
+  try {
+    await setDoc(inquiryRef, {
+      brandName: result.data.brandName,
+      contactName: result.data.contactName,
+      phone: result.data.phone,
+      email: result.data.email,
+      category: result.data.category,
+      skuCount: result.data.skuCount,
+      notes: result.data.notes,
+      status: 'new',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return inquiryRef.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateManufacturerInquiryStatus(
+  inquiryId: string,
+  status: InquiryStatus,
+): Promise<void> {
+  const path = `manufacturer_inquiries/${inquiryId}`;
+  try {
+    await updateDoc(doc(db, 'manufacturer_inquiries', inquiryId), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Super Admin: Global Products
+// ---------------------------------------------------------------------------
+
+function buildGlobalProductDocPayload(
+  product: Omit<GlobalProduct, 'updatedAtMs'> | GlobalProductInput | ExcelCatalogRow,
+): Record<string, unknown> {
+  const barcode = sanitizeBarcode(product.barcode);
+  const payload: Record<string, unknown> = {
+    barcode,
+    name: clampText(product.name, FIELD_LIMITS.NAME_MAX),
+    brand: clampText(product.brand, FIELD_LIMITS.BRAND_MAX),
+    category: clampText(product.category, FIELD_LIMITS.CATEGORY_MAX),
+    mrp: round2(Math.max(0, Number(product.mrp) || 0)),
+    basePrice: round2(Math.max(0, Number(product.basePrice) || 0)),
+    mfgDate: clampText(product.mfgDate, FIELD_LIMITS.DATE_MAX),
+    expiryDate: clampText(product.expiryDate, FIELD_LIMITS.DATE_MAX),
+    unit: clampText(product.unit || 'pcs', FIELD_LIMITS.UNIT_MAX) || 'pcs',
+    updatedAt: serverTimestamp(),
+  };
+
+  if ('companyName' in product) {
+    const companyName = clampText(product.companyName, FIELD_LIMITS.COMPANY_MAX);
+    if (companyName) payload.companyName = companyName;
+  }
+
+  if ('subCategory' in product) {
+    const subCategory = clampText(product.subCategory, FIELD_LIMITS.SUBCATEGORY_MAX);
+    if (subCategory) payload.subCategory = subCategory;
+  }
+
+  if ('images' in product && Array.isArray(product.images)) {
+    const images = sanitizeImageList(product.images);
+    if (images.length > 0) payload.images = images;
+  }
+
+  if ('imageUrl' in product) {
+    const imageUrl = sanitizeHttpsUrl(product.imageUrl);
+    if (imageUrl) payload.imageUrl = imageUrl;
+  } else if (Array.isArray(payload.images) && payload.images.length > 0) {
+    payload.imageUrl = payload.images[0];
+  }
+
+  if ('description' in product) {
+    const description = clampText(product.description, FIELD_LIMITS.DESCRIPTION_MAX);
+    if (description) payload.description = description;
+  }
+
+  if ('highlights' in product && Array.isArray(product.highlights)) {
+    const highlights = product.highlights
+      .map((h) => clampText(h, FIELD_LIMITS.HIGHLIGHT_MAX))
+      .filter(Boolean)
+      .slice(0, FIELD_LIMITS.MAX_HIGHLIGHTS);
+    if (highlights.length > 0) payload.highlights = highlights;
+  }
+
+  if ('attributes' in product && product.attributes && typeof product.attributes === 'object') {
+    const filtered = sanitizeProductAttributes(product.attributes);
+    const attrs: Record<string, string> = {};
+    for (const [k, v] of Object.entries(filtered)) {
+      if (Object.keys(attrs).length >= FIELD_LIMITS.MAX_ATTRIBUTES) break;
+      const cleanK = clampText(k, FIELD_LIMITS.ATTR_KEY_MAX);
+      const cleanV = clampText(v, FIELD_LIMITS.ATTR_VAL_MAX);
+      if (cleanK && cleanV) attrs[cleanK] = cleanV;
+    }
+    if (Object.keys(attrs).length > 0) payload.attributes = attrs;
+  }
+
+  if ('shelfLife' in product) {
+    const shelfLife = clampText(product.shelfLife, FIELD_LIMITS.SHELF_LIFE_MAX);
+    if (shelfLife) payload.shelfLife = shelfLife;
+  }
+
+  if (
+    'source' in product &&
+    (product.source === 'manual' ||
+      product.source === 'excel' ||
+      product.source === 'blinkit_datablue')
+  ) {
+    payload.source = product.source;
+  }
+
+  if ('sourceProductId' in product) {
+    const sourceProductId = clampText(product.sourceProductId, FIELD_LIMITS.SOURCE_ID_MAX);
+    if (sourceProductId) payload.sourceProductId = sourceProductId;
+  }
+
+  if ('sourceVariantId' in product) {
+    const sourceVariantId = clampText(product.sourceVariantId, FIELD_LIMITS.SOURCE_ID_MAX);
+    if (sourceVariantId) payload.sourceVariantId = sourceVariantId;
+  }
+
+  if (
+    'barcodeStatus' in product &&
+    (product.barcodeStatus === 'verified_ean' ||
+      product.barcodeStatus === 'manual' ||
+      product.barcodeStatus === 'missing')
+  ) {
+    payload.barcodeStatus = product.barcodeStatus;
+  }
+
+  if ('variantGroupId' in product) {
+    const variantGroupId = clampText(product.variantGroupId, FIELD_LIMITS.VARIANT_GROUP_MAX);
+    if (variantGroupId) payload.variantGroupId = variantGroupId;
+  }
+
+  if ('variantLabel' in product) {
+    const variantLabel = clampText(product.variantLabel, FIELD_LIMITS.VARIANT_LABEL_MAX);
+    if (variantLabel) payload.variantLabel = variantLabel;
+  }
+
+  if ('inlineVariants' in product && Array.isArray(product.inlineVariants)) {
+    const variants: InlineVariant[] = [];
+    for (const v of product.inlineVariants) {
+      if (!v || typeof v !== 'object') continue;
+      const label = clampText(v.label, FIELD_LIMITS.VARIANT_LABEL_MAX);
+      if (!label) continue;
+      const entry: InlineVariant = {
+        label,
+        mrp: round2(Math.max(0, Number(v.mrp) || 0)),
+        basePrice: round2(Math.max(0, Number(v.basePrice) || 0)),
+      };
+      const unit = clampText(v.unit, FIELD_LIMITS.UNIT_MAX);
+      if (unit) entry.unit = unit;
+      const imageUrl = sanitizeHttpsUrl(v.imageUrl);
+      if (imageUrl) entry.imageUrl = imageUrl;
+      variants.push(entry);
+      if (variants.length >= FIELD_LIMITS.MAX_INLINE_VARIANTS) break;
+    }
+    if (variants.length > 0) payload.inlineVariants = variants;
+  }
+
+  return payload;
+}
+
+export async function bumpCatalogMeta(
+  lastAction: string,
+  updatedByRole: UserRole | 'system' = 'super_admin',
+): Promise<void> {
+  try {
+    await setDoc(
+      doc(db, 'site_config', 'catalog_meta'),
+      {
+        version: increment(1),
+        updatedAtMs: Date.now(),
+        updatedAt: serverTimestamp(),
+        lastAction: clampText(lastAction, 120),
+        updatedByRole,
+      },
+      { merge: true },
+    );
+  } catch {
+    // Non-fatal cache-bust notification
+  }
+}
+
+export async function upsertGlobalProduct(
+  product: Omit<GlobalProduct, 'updatedAtMs'>,
+): Promise<void> {
+  const barcode = sanitizeBarcode(product.barcode);
+  const path = `global_products/${barcode}`;
+  try {
+    await setDoc(doc(db, 'global_products', barcode), {
+      ...buildGlobalProductDocPayload(product),
+      lastUpdatedByRole: 'super_admin',
+    });
+    void bumpCatalogMeta(`admin_upsert:${barcode}`, 'super_admin');
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteGlobalProduct(barcode: string): Promise<void> {
+  const clean = sanitizeBarcode(barcode);
+  const path = `global_products/${clean}`;
+  try {
+    await deleteDoc(doc(db, 'global_products', clean));
+    void bumpCatalogMeta(`admin_delete:${clean}`, 'super_admin');
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function batchUpsertGlobalProducts(
+  rows: (ExcelCatalogRow | GlobalProductInput)[],
+  onProgress?: (committed: number, total: number) => void,
+): Promise<number> {
+  let committed = 0;
+  for (let i = 0; i < rows.length; i += MAX_BATCH_SIZE) {
+    const chunk = rows.slice(i, i + MAX_BATCH_SIZE);
+    const batch = writeBatch(db);
+    for (const row of chunk) {
+      const barcode = sanitizeBarcode(row.barcode);
+      if (!barcode) continue;
+      batch.set(
+        doc(db, 'global_products', barcode),
+        {
+          ...buildGlobalProductDocPayload(row),
+          lastUpdatedByRole: 'super_admin',
+        },
+        { merge: true },
+      );
+    }
+    try {
+      await batch.commit();
+      committed += chunk.length;
+      onProgress?.(committed, rows.length);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, 'global_products');
+    }
+  }
+  if (committed > 0) {
+    void bumpCatalogMeta(`admin_batch_upsert:${committed}`, 'super_admin');
+  }
+  return committed;
+}
+
+export interface GlobalProductQuickPatch {
+  barcode: string;
+  fields: Partial<
+    Pick<
+      GlobalProduct,
+      | 'mrp'
+      | 'basePrice'
+      | 'unit'
+      | 'variantLabel'
+      | 'name'
+      | 'brand'
+      | 'companyName'
+      | 'category'
+      | 'subCategory'
+      | 'imageUrl'
+    >
+  >;
+}
+
+/**
+ * Updates only the changed global catalog fields on existing documents in chunked batches (max 400/batch),
+ * preserving verified barcodes, images (when unchanged), descriptions, attributes, and retailer overrides.
+ */
+export async function batchQuickUpdateGlobalProducts(
+  patches: GlobalProductQuickPatch[],
+  onProgress?: (committed: number, total: number) => void,
+): Promise<number> {
+  const validPatches = patches
+    .map((p) => {
+      const barcode = sanitizeBarcode(p.barcode);
+      if (!barcode) return null;
+      const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
+      let fieldCount = 0;
+
+      if (p.fields.mrp !== undefined) {
+        payload.mrp = round2(Math.max(0, Number(p.fields.mrp) || 0));
+        fieldCount++;
+      }
+      if (p.fields.basePrice !== undefined) {
+        payload.basePrice = round2(Math.max(0, Number(p.fields.basePrice) || 0));
+        fieldCount++;
+      }
+      if (p.fields.unit !== undefined) {
+        const unit = clampText(p.fields.unit, FIELD_LIMITS.UNIT_MAX);
+        if (unit) {
+          payload.unit = unit;
+          fieldCount++;
+        }
+      }
+      if (p.fields.variantLabel !== undefined) {
+        const label = clampText(p.fields.variantLabel, FIELD_LIMITS.VARIANT_LABEL_MAX);
+        if (label) {
+          payload.variantLabel = label;
+          fieldCount++;
+        }
+      }
+      if (p.fields.name !== undefined) {
+        const name = clampText(p.fields.name, FIELD_LIMITS.NAME_MAX);
+        if (name) {
+          payload.name = name;
+          fieldCount++;
+        }
+      }
+      if (p.fields.brand !== undefined) {
+        payload.brand = clampText(p.fields.brand, FIELD_LIMITS.BRAND_MAX);
+        fieldCount++;
+      }
+      if (p.fields.companyName !== undefined) {
+        const companyName = clampText(p.fields.companyName, FIELD_LIMITS.COMPANY_MAX);
+        if (companyName) {
+          payload.companyName = companyName;
+          fieldCount++;
+        }
+      }
+      if (p.fields.category !== undefined) {
+        payload.category = clampText(p.fields.category, FIELD_LIMITS.CATEGORY_MAX);
+        fieldCount++;
+      }
+      if (p.fields.subCategory !== undefined) {
+        const subCategory = clampText(p.fields.subCategory, FIELD_LIMITS.SUBCATEGORY_MAX);
+        if (subCategory) {
+          payload.subCategory = subCategory;
+          fieldCount++;
+        }
+      }
+      if (p.fields.imageUrl !== undefined) {
+        const imageUrl = sanitizeHttpsUrl(p.fields.imageUrl);
+        if (imageUrl) {
+          payload.imageUrl = imageUrl;
+          fieldCount++;
+        }
+      }
+
+      if (fieldCount === 0) return null;
+      return { barcode, payload };
+    })
+    .filter((entry): entry is { barcode: string; payload: Record<string, unknown> } => entry !== null);
+
+  let committed = 0;
+  for (let i = 0; i < validPatches.length; i += MAX_BATCH_SIZE) {
+    const chunk = validPatches.slice(i, i + MAX_BATCH_SIZE);
+    const batch = writeBatch(db);
+    for (const item of chunk) {
+      batch.update(doc(db, 'global_products', item.barcode), item.payload);
+    }
+    try {
+      await batch.commit();
+      committed += chunk.length;
+      onProgress?.(committed, validPatches.length);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, 'global_products');
+    }
+  }
+  if (committed > 0) {
+    void bumpCatalogMeta(`admin_quick_update:${committed}`, 'super_admin');
+  }
+  return committed;
+}
+
+// ---------------------------------------------------------------------------
+// Retailer: Overrides & Custom Products
+// ---------------------------------------------------------------------------
+
+export async function saveRetailerOverride(
+  uid: string,
+  override: Omit<RetailerOverride, 'updatedAtMs'>,
+): Promise<void> {
+  const barcode = sanitizeBarcode(override.barcode);
+  const path = `retailers/${uid}/overrides/${barcode}`;
+  try {
+    await setDoc(doc(db, 'retailers', uid, 'overrides', barcode), {
+      barcode,
+      sellingPrice: round2(Math.max(0, override.sellingPrice)),
+      wholesaleCost: round2(Math.max(0, override.wholesaleCost)),
+      stockQty: round2(override.stockQty),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function upsertCustomProduct(
+  uid: string,
+  product: Omit<CustomProduct, 'updatedAtMs'>,
+): Promise<void> {
+  const barcode = sanitizeBarcode(product.barcode);
+  const path = `retailers/${uid}/custom_products/${barcode}`;
+  try {
+    await setDoc(doc(db, 'retailers', uid, 'custom_products', barcode), {
+      barcode,
+      name: clampText(product.name, FIELD_LIMITS.NAME_MAX),
+      brand: clampText(product.brand, FIELD_LIMITS.BRAND_MAX),
+      category: clampText(product.category, FIELD_LIMITS.CATEGORY_MAX),
+      mrp: round2(Math.max(0, product.mrp)),
+      sellingPrice: round2(Math.max(0, product.sellingPrice)),
+      wholesaleCost: round2(Math.max(0, product.wholesaleCost)),
+      mfgDate: clampText(product.mfgDate, FIELD_LIMITS.DATE_MAX),
+      expiryDate: clampText(product.expiryDate, FIELD_LIMITS.DATE_MAX),
+      stockQty: round2(product.stockQty),
+      unit: clampText(product.unit || 'pcs', FIELD_LIMITS.UNIT_MAX) || 'pcs',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteCustomProduct(uid: string, barcode: string): Promise<void> {
+  const clean = sanitizeBarcode(barcode);
+  const path = `retailers/${uid}/custom_products/${clean}`;
+  try {
+    await deleteDoc(doc(db, 'retailers', uid, 'custom_products', clean));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Retailer: POS Sales Bill + Atomic Stock Deduction
+// ---------------------------------------------------------------------------
+
+export async function saveSalesBillWithStockDeduction(
+  uid: string,
+  billNo: string,
+  items: SalesBillItem[],
+  paymentMode: PaymentMode,
+  catalog: Map<string, MergedProduct>,
+  retailerMeta?: Pick<UserProfile, 'shopName' | 'shopCategory' | 'state' | 'city' | 'pincode'>,
+): Promise<SalesBill> {
+  if (items.length === 0) throw new Error('Add at least one item before saving the bill.');
+  if (items.length > FIELD_LIMITS.MAX_ITEMS_PER_BILL) {
+    throw new Error(`Maximum ${FIELD_LIMITS.MAX_ITEMS_PER_BILL} items allowed per bill.`);
+  }
+
+  const sanitizedItems: SalesBillItem[] = items.map((item) => ({
+    barcode: sanitizeBarcode(item.barcode),
+    name: clampText(item.name, FIELD_LIMITS.NAME_MAX),
+    qty: round2(Math.max(0.01, item.qty)),
+    mrp: round2(Math.max(0, item.mrp)),
+    sellingPrice: round2(Math.max(0, item.sellingPrice)),
+    costPrice: round2(Math.max(0, item.costPrice)),
+    lineTotal: round2(Math.max(0, item.qty * item.sellingPrice)),
+  }));
+
+  const totals = computeSalesTotals(sanitizedItems);
+  const billRef = doc(collection(db, 'retailers', uid, 'sales_bills'));
+  const batch = writeBatch(db);
+
+  batch.set(billRef, {
+    billNo: clampText(billNo, FIELD_LIMITS.BILL_NO_MAX),
+    items: sanitizedItems,
+    grandTotal: totals.grandTotal,
+    totalCost: totals.totalCost,
+    profit: totals.profit,
+    paymentMode,
+    createdAt: serverTimestamp(),
+  });
+
+  // Compact daily telemetry rollup for fast Market Intelligence (global_products ONLY)
+  const nowDate = new Date();
+  const dateKey = `${nowDate.getUTCFullYear()}-${String(nowDate.getUTCMonth() + 1).padStart(
+    2,
+    '0',
+  )}-${String(nowDate.getUTCDate()).padStart(2, '0')}`;
+  const monthKey = dateKey.slice(0, 7);
+  const shopName = clampText(retailerMeta?.shopName || 'Retail Store', FIELD_LIMITS.SHOP_NAME_MAX);
+  const shopCategory = clampText(retailerMeta?.shopCategory || '', 60);
+  const pincode = normalizePincode(retailerMeta?.pincode || '');
+  const state = clampText(resolveRetailerState(retailerMeta?.state, pincode), FIELD_LIMITS.STATE_MAX);
+  const city = clampText(retailerMeta?.city || '', FIELD_LIMITS.CITY_MAX);
+
+  for (const line of sanitizedItems) {
+    const product = catalog.get(line.barcode);
+    if (!product) continue;
+    const nextStock = round2(product.stockQty - line.qty);
+
+    if (product.source === 'custom') {
+      batch.set(doc(db, 'retailers', uid, 'custom_products', product.barcode), {
+        barcode: product.barcode,
+        name: product.name,
+        brand: product.brand,
+        category: product.category,
+        mrp: product.mrp,
+        sellingPrice: product.sellingPrice,
+        wholesaleCost: product.wholesaleCost,
+        mfgDate: product.mfgDate,
+        expiryDate: product.expiryDate,
+        stockQty: nextStock,
+        unit: product.unit || 'pcs',
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.set(doc(db, 'retailers', uid, 'overrides', product.barcode), {
+        barcode: product.barcode,
+        sellingPrice: product.sellingPrice,
+        wholesaleCost: product.wholesaleCost,
+        stockQty: nextStock,
+        updatedAt: serverTimestamp(),
+      });
+
+      const rollupId = `${dateKey}_${uid}_${product.barcode}`.slice(0, 128);
+      const companyName = clampText(
+        product.companyName || extractCompanyName(product.attributes) || '',
+        FIELD_LIMITS.COMPANY_MAX,
+      );
+      batch.set(
+        doc(db, 'market_sales_daily', rollupId),
+        {
+          dateKey,
+          monthKey,
+          retailerUid: uid,
+          shopName,
+          shopCategory,
+          state,
+          city,
+          pincode,
+          barcode: product.barcode,
+          productName: clampText(product.name, FIELD_LIMITS.NAME_MAX),
+          brand: clampText(product.brand, FIELD_LIMITS.BRAND_MAX),
+          companyName,
+          category: clampText(product.category, FIELD_LIMITS.CATEGORY_MAX),
+          subCategory: clampText(product.subCategory || '', FIELD_LIMITS.SUBCATEGORY_MAX),
+          unit: clampText(product.unit || 'pcs', FIELD_LIMITS.UNIT_MAX) || 'pcs',
+          mrp: round2(Math.max(0, line.mrp || product.mrp)),
+          unitsSold: increment(line.qty),
+          revenue: increment(line.lineTotal),
+          mrpValue: increment(round2(Math.max(0, (line.mrp || product.mrp) * line.qty))),
+          billCount: increment(1),
+          avgSellingPrice: round2(Math.max(0, line.sellingPrice)),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+    }
+  }
+
+  try {
+    await batch.commit();
+    return {
+      id: billRef.id,
+      billNo,
+      items: sanitizedItems,
+      grandTotal: totals.grandTotal,
+      totalCost: totals.totalCost,
+      profit: totals.profit,
+      paymentMode,
+      createdAtMs: Date.now(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `retailers/${uid}/sales_bills`);
+  }
+}
+
+export async function deleteSalesBill(uid: string, billId: string): Promise<void> {
+  const path = `retailers/${uid}/sales_bills/${billId}`;
+  try {
+    await deleteDoc(doc(db, 'retailers', uid, 'sales_bills', billId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Retailer: Wholesale Bills + Automatic Stock & Cost Sync
+// ---------------------------------------------------------------------------
+
+function applyWholesaleStockDeltasToBatch(
+  uid: string,
+  batch: ReturnType<typeof writeBatch>,
+  previousItems: WholesaleBillItem[],
+  nextItems: WholesaleBillItem[],
+  catalog: Map<string, MergedProduct>,
+): void {
+  const deltas = computeWholesaleStockDeltas(previousItems, nextItems);
+
+  for (const delta of deltas) {
+    const product = catalog.get(delta.barcode);
+    if (!product) continue;
+
+    const nextStock = round2(product.stockQty + delta.qtyDelta);
+    const nextCost =
+      delta.latestUnitCost !== undefined ? round2(delta.latestUnitCost) : product.wholesaleCost;
+
+    if (product.source === 'custom') {
+      batch.set(doc(db, 'retailers', uid, 'custom_products', product.barcode), {
+        barcode: product.barcode,
+        name: product.name,
+        brand: product.brand,
+        category: product.category,
+        mrp: product.mrp,
+        sellingPrice: product.sellingPrice,
+        wholesaleCost: nextCost,
+        mfgDate: product.mfgDate,
+        expiryDate: product.expiryDate,
+        stockQty: nextStock,
+        unit: product.unit || 'pcs',
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.set(doc(db, 'retailers', uid, 'overrides', product.barcode), {
+        barcode: product.barcode,
+        sellingPrice: product.sellingPrice,
+        wholesaleCost: nextCost,
+        stockQty: nextStock,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  }
+}
+
+export async function saveWholesaleBillWithStockSync(
+  uid: string,
+  payload: {
+    id?: string;
+    supplierName: string;
+    invoiceNo: string;
+    date: string;
+    items: WholesaleBillItem[];
+  },
+  previousBill: WholesaleBill | null,
+  catalog: Map<string, MergedProduct>,
+): Promise<void> {
+  const supplierName = clampText(payload.supplierName, FIELD_LIMITS.SUPPLIER_MAX);
+  if (!supplierName) throw new Error('Supplier name is required.');
+  if (payload.items.length === 0) throw new Error('Add at least one item to the wholesale bill.');
+  if (payload.items.length > FIELD_LIMITS.MAX_ITEMS_PER_BILL) {
+    throw new Error(`Maximum ${FIELD_LIMITS.MAX_ITEMS_PER_BILL} items allowed per wholesale bill.`);
+  }
+
+  const sanitizedItems: WholesaleBillItem[] = payload.items.map((item) => ({
+    barcode: sanitizeBarcode(item.barcode),
+    name: clampText(item.name, FIELD_LIMITS.NAME_MAX),
+    qty: round2(Math.max(0.01, item.qty)),
+    unitCost: round2(Math.max(0, item.unitCost)),
+    lineTotal: round2(Math.max(0, item.qty * item.unitCost)),
+  }));
+
+  const totalAmount = computeWholesaleTotal(sanitizedItems);
+  const billRef = payload.id
+    ? doc(db, 'retailers', uid, 'wholesale_bills', payload.id)
+    : doc(collection(db, 'retailers', uid, 'wholesale_bills'));
+
+  const batch = writeBatch(db);
+
+  if (previousBill) {
+    batch.update(billRef, {
+      supplierName,
+      invoiceNo: clampText(payload.invoiceNo, FIELD_LIMITS.INVOICE_MAX),
+      date: clampText(payload.date, FIELD_LIMITS.DATE_MAX),
+      items: sanitizedItems,
+      totalAmount,
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    batch.set(billRef, {
+      supplierName,
+      invoiceNo: clampText(payload.invoiceNo, FIELD_LIMITS.INVOICE_MAX),
+      date: clampText(payload.date, FIELD_LIMITS.DATE_MAX),
+      items: sanitizedItems,
+      totalAmount,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  applyWholesaleStockDeltasToBatch(
+    uid,
+    batch,
+    previousBill ? previousBill.items : [],
+    sanitizedItems,
+    catalog,
+  );
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `retailers/${uid}/wholesale_bills`);
+  }
+}
+
+export async function deleteWholesaleBillWithStockSync(
+  uid: string,
+  bill: WholesaleBill,
+  catalog: Map<string, MergedProduct>,
+): Promise<void> {
+  const batch = writeBatch(db);
+  batch.delete(doc(db, 'retailers', uid, 'wholesale_bills', bill.id));
+  applyWholesaleStockDeltasToBatch(uid, batch, bill.items, [], catalog);
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `retailers/${uid}/wholesale_bills/${bill.id}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Super Admin: Single-Document Public Landing Page CMS
+// ---------------------------------------------------------------------------
+
+export async function saveLandingConfig(
+  config: LandingPageConfig,
+  adminEmail: string,
+): Promise<Omit<LandingPageConfig, 'updatedAt' | 'updatedBy'> & { updatedBy: string }> {
+  const validated = validateLandingConfig(config);
+  if (!validated.ok) {
+    throw new Error(validated.error);
+  }
+  const cleanEmail = clampUtf8(adminEmail, 254);
+  const path = 'site_config/landing_page';
+  try {
+    await setDoc(doc(db, 'site_config', 'landing_page'), {
+      ...validated.data,
+      updatedBy: cleanEmail,
+      updatedAt: serverTimestamp(),
+    });
+    return {
+      ...validated.data,
+      updatedBy: cleanEmail,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function resetLandingConfig(
+  adminEmail: string,
+): Promise<Omit<LandingPageConfig, 'updatedAt' | 'updatedBy'> & { updatedBy: string }> {
+  return saveLandingConfig(DEFAULT_LANDING_CONFIG, adminEmail);
+}
+
+// ---------------------------------------------------------------------------
+// Super Admin: Reseller Partner Page CMS (`site_config/reseller_cms`)
+// ---------------------------------------------------------------------------
+
+export async function saveResellerCmsConfig(
+  config: ResellerCmsConfig,
+  adminEmail: string,
+): Promise<Omit<ResellerCmsConfig, 'updatedAt' | 'updatedBy'> & { updatedBy: string }> {
+  const validated = validateResellerCmsConfig(config);
+  if (!validated.ok) {
+    throw new Error(validated.error);
+  }
+  const cleanEmail = clampUtf8(adminEmail, 254);
+  const path = 'site_config/reseller_cms';
+  try {
+    await setDoc(doc(db, 'site_config', 'reseller_cms'), {
+      ...validated.data,
+      updatedBy: cleanEmail,
+      updatedAt: serverTimestamp(),
+    });
+    return {
+      ...validated.data,
+      updatedBy: cleanEmail,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function resetResellerCmsConfig(
+  adminEmail: string,
+): Promise<Omit<ResellerCmsConfig, 'updatedAt' | 'updatedBy'> & { updatedBy: string }> {
+  return saveResellerCmsConfig(DEFAULT_RESELLER_CMS_CONFIG, adminEmail);
+}
+
+// ---------------------------------------------------------------------------
+// Super Admin: Manufacturer B2B Landing Page CMS (`site_config/manufacturer_cms`)
+// ---------------------------------------------------------------------------
+
+export async function saveManufacturerCmsConfig(
+  config: ManufacturerCmsConfig,
+  adminEmail: string,
+): Promise<Omit<ManufacturerCmsConfig, 'updatedAt' | 'updatedBy'> & { updatedBy: string }> {
+  const validated = validateManufacturerCmsConfig(config);
+  if (!validated.ok) {
+    throw new Error(validated.error);
+  }
+  const cleanEmail = clampUtf8(adminEmail, 254);
+  const path = 'site_config/manufacturer_cms';
+  try {
+    await setDoc(doc(db, 'site_config', 'manufacturer_cms'), {
+      ...validated.data,
+      updatedBy: cleanEmail,
+      updatedAt: serverTimestamp(),
+    });
+    return {
+      ...validated.data,
+      updatedBy: cleanEmail,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function resetManufacturerCmsConfig(
+  adminEmail: string,
+): Promise<Omit<ManufacturerCmsConfig, 'updatedAt' | 'updatedBy'> & { updatedBy: string }> {
+  return saveManufacturerCmsConfig(DEFAULT_MANUFACTURER_CMS_CONFIG, adminEmail);
+}
+
+// ---------------------------------------------------------------------------
+// Subscriptions, UPI Payments & Reseller Commissions
+// ---------------------------------------------------------------------------
+
+export async function saveResellerProfile(
+  uid: string,
+  input: ResellerProfileInput,
+): Promise<ResellerProfileInput> {
+  const fullName = clampText(input.fullName, SUBSCRIPTION_LIMITS.FULL_NAME_MAX);
+  const phone = clampText(input.phone, FIELD_LIMITS.PHONE_MAX);
+  const city = clampText(input.city, FIELD_LIMITS.CITY_MAX);
+  const upiId = clampText(input.upiId, SUBSCRIPTION_LIMITS.UPI_ID_MAX);
+
+  if (!fullName) throw new Error('Full name is required.');
+  if (upiId && !isValidUpiId(upiId)) {
+    throw new Error('Enter a valid payout UPI ID (e.g., name@upi).');
+  }
+
+  const path = `users/${uid}`;
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      fullName,
+      shopName: clampText(`Partner — ${fullName}`, FIELD_LIMITS.SHOP_NAME_MAX),
+      phone,
+      city,
+      upiId,
+      updatedAt: serverTimestamp(),
+    });
+    return { fullName, phone, city, upiId };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function saveSubscriptionConfig(
+  config: SubscriptionConfig,
+  adminEmail: string,
+): Promise<Omit<SubscriptionConfig, 'updatedAt' | 'updatedBy'> & { updatedBy: string }> {
+  const validated = validateSubscriptionConfig(config);
+  if (!validated.ok) {
+    throw new Error(validated.error);
+  }
+  const cleanEmail = clampUtf8(adminEmail, 254);
+  const path = 'site_config/subscription_config';
+  try {
+    await setDoc(doc(db, 'site_config', 'subscription_config'), {
+      ...validated.data,
+      updatedBy: cleanEmail,
+      updatedAt: serverTimestamp(),
+    });
+    return {
+      ...validated.data,
+      updatedBy: cleanEmail,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export function mapSubscriptionPaymentDoc(
+  id: string,
+  d: Record<string, unknown>,
+): SubscriptionPayment {
+  const rawStatus = d.status;
+  const status =
+    rawStatus === 'approved' || rawStatus === 'rejected' ? rawStatus : 'pending';
+  return {
+    id,
+    retailerUid: String(d.retailerUid ?? ''),
+    shopName: String(d.shopName ?? ''),
+    retailerEmail: String(d.retailerEmail ?? ''),
+    retailerPhone: String(d.retailerPhone ?? ''),
+    planType: d.planType === 'yearly' ? 'yearly' : 'monthly',
+    amountPaid: Number(d.amountPaid ?? 0),
+    upiIdPaidTo: String(d.upiIdPaidTo ?? ''),
+    utrNumber: String(d.utrNumber ?? ''),
+    payerUpiId: d.payerUpiId ? String(d.payerUpiId) : undefined,
+    referredByResellerUid: d.referredByResellerUid ? String(d.referredByResellerUid) : undefined,
+    referredByCode: d.referredByCode ? String(d.referredByCode) : undefined,
+    commissionPercent: Number(d.commissionPercent ?? 0),
+    commissionAmount: Number(d.commissionAmount ?? 0),
+    status,
+    adminNote: d.adminNote ? String(d.adminNote) : undefined,
+    submittedAtMs: timestampToMs(d.submittedAt),
+    reviewedAtMs: timestampToMs(d.reviewedAt) || undefined,
+    reviewedBy: d.reviewedBy ? String(d.reviewedBy) : undefined,
+  };
+}
+
+export function mapResellerCommissionDoc(
+  id: string,
+  d: Record<string, unknown>,
+): ResellerCommission {
+  return {
+    id,
+    resellerUid: String(d.resellerUid ?? ''),
+    resellerName: String(d.resellerName ?? ''),
+    resellerUpiId: String(d.resellerUpiId ?? ''),
+    retailerUid: String(d.retailerUid ?? ''),
+    shopName: String(d.shopName ?? ''),
+    paymentId: String(d.paymentId ?? ''),
+    planType: d.planType === 'yearly' ? 'yearly' : 'monthly',
+    retailAmountPaid: Number(d.retailAmountPaid ?? 0),
+    commissionPercent: Number(d.commissionPercent ?? 0),
+    commissionAmount: Number(d.commissionAmount ?? 0),
+    payoutStatus: d.payoutStatus === 'paid' ? 'paid' : 'pending',
+    payoutUtr: d.payoutUtr ? String(d.payoutUtr) : undefined,
+    paidAtMs: timestampToMs(d.paidAt) || undefined,
+    createdAtMs: timestampToMs(d.createdAt),
+  };
+}
+
+export async function submitSubscriptionPayment(params: {
+  profile: UserProfile;
+  planType: SubscriptionPlan;
+  amountPaid: number;
+  upiIdPaidTo: string;
+  utrNumber: string;
+  payerUpiId?: string;
+  commissionPercent: number;
+}): Promise<string> {
+  const utr = params.utrNumber.trim().replace(/\s+/g, '');
+  if (!isValidUtrNumber(utr)) {
+    throw new Error('Enter a valid UTR / UPI Transaction Reference (6–40 letters or digits).');
+  }
+
+  const payerUpi = clampText(params.payerUpiId, SUBSCRIPTION_LIMITS.UPI_ID_MAX);
+  if (payerUpi && !isValidUpiId(payerUpi)) {
+    throw new Error('Enter a valid payer UPI ID (e.g., yourname@upi) or leave it blank.');
+  }
+
+  const hasReseller = Boolean(params.profile.referredByResellerUid);
+  const commissionPercent = hasReseller
+    ? Math.max(0, Math.min(SUBSCRIPTION_LIMITS.MAX_COMMISSION, Math.round(params.commissionPercent)))
+    : 0;
+  const commissionAmount = hasReseller
+    ? computeCommissionAmount(params.amountPaid, commissionPercent)
+    : 0;
+
+  const paymentRef = doc(collection(db, 'subscription_payments'));
+  const path = `subscription_payments/${paymentRef.id}`;
+  const payload: Record<string, unknown> = {
+    retailerUid: params.profile.uid,
+    shopName: clampText(params.profile.shopName || 'My Retail Store', FIELD_LIMITS.SHOP_NAME_MAX),
+    retailerEmail: clampText(params.profile.email, 254),
+    retailerPhone: clampText(params.profile.phone, 24),
+    planType: params.planType,
+    amountPaid: round2(Math.max(1, params.amountPaid)),
+    upiIdPaidTo: clampText(params.upiIdPaidTo, SUBSCRIPTION_LIMITS.UPI_ID_MAX),
+    utrNumber: clampText(utr, SUBSCRIPTION_LIMITS.UTR_MAX),
+    commissionPercent,
+    commissionAmount,
+    status: 'pending',
+    submittedAt: serverTimestamp(),
+  };
+
+  if (payerUpi) payload.payerUpiId = payerUpi;
+  if (params.profile.referredByResellerUid) {
+    payload.referredByResellerUid = clampText(params.profile.referredByResellerUid, 128);
+  }
+  if (params.profile.referredByCode) {
+    payload.referredByCode = normalizeReferralCode(params.profile.referredByCode);
+  }
+
+  try {
+    await setDoc(paymentRef, payload);
+    return paymentRef.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function approveSubscriptionPayment(
+  payment: SubscriptionPayment,
+  adminEmail: string,
+  liveCommissionPercent?: number,
+): Promise<void> {
+  const path = `subscription_payments/${payment.id}`;
+  try {
+    const retailerRef = doc(db, 'users', payment.retailerUid);
+    const retailerSnap = await getDoc(retailerRef);
+    const currentData = retailerSnap.exists() ? (retailerSnap.data() as Record<string, unknown>) : {};
+    const currentExpiryMs = timestampToMs(currentData.subscriptionExpiresAt);
+    const nextExpiryMs = computeExtendedExpiryMs(
+      currentExpiryMs > 0 ? currentExpiryMs : undefined,
+      payment.planType,
+    );
+
+    const resellerUid = payment.referredByResellerUid || (currentData.referredByResellerUid ? String(currentData.referredByResellerUid) : '');
+    const commPercent = resellerUid
+      ? Math.max(
+          0,
+          Math.min(
+            SUBSCRIPTION_LIMITS.MAX_COMMISSION,
+            Math.round(liveCommissionPercent ?? payment.commissionPercent),
+          ),
+        )
+      : 0;
+    const commAmount = resellerUid ? computeCommissionAmount(payment.amountPaid, commPercent) : 0;
+
+    let resellerName = 'Reseller Partner';
+    let resellerUpiId = '';
+    if (resellerUid) {
+      const resellerSnap = await getDoc(doc(db, 'users', resellerUid));
+      if (resellerSnap.exists()) {
+        const rd = resellerSnap.data() as Record<string, unknown>;
+        resellerName = clampText(String(rd.fullName || rd.shopName || 'Reseller Partner'), SUBSCRIPTION_LIMITS.FULL_NAME_MAX);
+        resellerUpiId = clampText(String(rd.upiId || ''), SUBSCRIPTION_LIMITS.UPI_ID_MAX);
+      }
+    }
+
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'subscription_payments', payment.id), {
+      status: 'approved',
+      commissionPercent: commPercent,
+      commissionAmount: commAmount,
+      reviewedAt: serverTimestamp(),
+      reviewedBy: clampText(adminEmail, 254),
+    });
+
+    if (retailerSnap.exists()) {
+      batch.update(retailerRef, {
+        subscriptionStatus: 'active',
+        subscriptionPlan: payment.planType,
+        subscriptionStartAt: serverTimestamp(),
+        subscriptionExpiresAt: Timestamp.fromMillis(nextExpiryMs),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    if (resellerUid && commAmount > 0) {
+      const commRef = doc(collection(db, 'reseller_commissions'));
+      batch.set(commRef, {
+        resellerUid,
+        resellerName,
+        resellerUpiId,
+        retailerUid: payment.retailerUid,
+        shopName: clampText(payment.shopName, FIELD_LIMITS.SHOP_NAME_MAX),
+        paymentId: payment.id,
+        planType: payment.planType,
+        retailAmountPaid: round2(payment.amountPaid),
+        commissionPercent: commPercent,
+        commissionAmount: commAmount,
+        payoutStatus: 'pending',
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function rejectSubscriptionPayment(
+  paymentId: string,
+  adminEmail: string,
+  adminNote?: string,
+): Promise<void> {
+  const path = `subscription_payments/${paymentId}`;
+  try {
+    const payload: Record<string, unknown> = {
+      status: 'rejected',
+      reviewedAt: serverTimestamp(),
+      reviewedBy: clampText(adminEmail, 254),
+    };
+    const cleanNote = clampText(adminNote, SUBSCRIPTION_LIMITS.ADMIN_NOTE_MAX);
+    if (cleanNote) payload.adminNote = cleanNote;
+    await updateDoc(doc(db, 'subscription_payments', paymentId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function adminUpdateRetailerSubscription(
+  retailerUid: string,
+  update: {
+    subscriptionStatus: SubscriptionStatus;
+    subscriptionPlan?: SubscriptionPlan;
+    subscriptionExpiresAtMs?: number | null;
+    referredByResellerUid?: string;
+    referredByCode?: string;
+  },
+): Promise<void> {
+  const path = `users/${retailerUid}`;
+  const payload: Record<string, unknown> = {
+    subscriptionStatus: update.subscriptionStatus,
+    updatedAt: serverTimestamp(),
+  };
+  if (update.subscriptionPlan) payload.subscriptionPlan = update.subscriptionPlan;
+  if (update.subscriptionExpiresAtMs && update.subscriptionExpiresAtMs > 0) {
+    payload.subscriptionExpiresAt = Timestamp.fromMillis(update.subscriptionExpiresAtMs);
+  }
+  if (update.referredByResellerUid !== undefined) {
+    payload.referredByResellerUid = clampText(update.referredByResellerUid, 128);
+  }
+  if (update.referredByCode !== undefined) {
+    payload.referredByCode = normalizeReferralCode(update.referredByCode);
+  }
+
+  try {
+    await updateDoc(doc(db, 'users', retailerUid), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function adminUpdateResellerStatus(
+  resellerUid: string,
+  referralCode: string | undefined,
+  status: ResellerStatus,
+): Promise<void> {
+  const path = `users/${resellerUid}`;
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'users', resellerUid), {
+      resellerStatus: status,
+      updatedAt: serverTimestamp(),
+    });
+    if (referralCode) {
+      batch.update(doc(db, 'referral_codes', normalizeReferralCode(referralCode)), {
+        active: status === 'active',
+      });
+    }
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function ensureResellerReferralCode(profile: UserProfile): Promise<UserProfile> {
+  if (profile.role !== 'reseller' || profile.referralCode) return profile;
+  if (profile.resellerStatus === 'suspended') return profile;
+
+  const fallbackFromEmail = profile.email.includes('@') ? profile.email.split('@')[0] : '';
+  const resellerName = clampText(
+    profile.fullName || profile.ownerName || profile.shopName || fallbackFromEmail || 'QuickBill Partner',
+    SUBSCRIPTION_LIMITS.FULL_NAME_MAX,
+  );
+  const referralCode = await reserveUniqueReferralCode(resellerName, profile.uid);
+  const path = `users/${profile.uid}`;
+
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'users', profile.uid), {
+      referralCode,
+      ...(profile.resellerStatus ? {} : { resellerStatus: 'active' }),
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'referral_codes', referralCode), {
+      code: referralCode,
+      resellerUid: profile.uid,
+      resellerName,
+      active: true,
+      createdAt: serverTimestamp(),
+    });
+    await batch.commit();
+    return {
+      ...profile,
+      referralCode,
+      resellerStatus: profile.resellerStatus || 'active',
+      updatedAtMs: Date.now(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function adminConvertRetailerToReseller(retailer: UserProfile): Promise<string> {
+  const fallbackFromEmail = retailer.email.includes('@') ? retailer.email.split('@')[0] : '';
+  const fullName = clampText(
+    retailer.ownerName || retailer.fullName || retailer.shopName || fallbackFromEmail || 'QuickBill Partner',
+    SUBSCRIPTION_LIMITS.FULL_NAME_MAX,
+  );
+  const referralCode = retailer.referralCode
+    ? normalizeReferralCode(retailer.referralCode)
+    : await reserveUniqueReferralCode(fullName, retailer.uid);
+  const path = `users/${retailer.uid}`;
+
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'users', retailer.uid), {
+      role: 'reseller',
+      resellerStatus: 'active',
+      fullName,
+      referralCode,
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'referral_codes', referralCode), {
+      code: referralCode,
+      resellerUid: retailer.uid,
+      resellerName: fullName,
+      active: true,
+      createdAt: serverTimestamp(),
+    });
+    await batch.commit();
+    return referralCode;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function markCommissionPaid(
+  commissionId: string,
+  payoutUtr: string,
+  resellerUpiId: string,
+): Promise<void> {
+  const cleanUtr = payoutUtr.trim().replace(/\s+/g, '');
+  if (!isValidUtrNumber(cleanUtr)) {
+    throw new Error('Enter a valid payout UTR / transaction reference (6–40 characters).');
+  }
+  const path = `reseller_commissions/${commissionId}`;
+  try {
+    await updateDoc(doc(db, 'reseller_commissions', commissionId), {
+      payoutStatus: 'paid',
+      payoutUtr: clampText(cleanUtr, SUBSCRIPTION_LIMITS.UTR_MAX),
+      resellerUpiId: clampText(resellerUpiId, SUBSCRIPTION_LIMITS.UPI_ID_MAX),
+      paidAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Super Admin: Manufacturer Account Management & Brand Assignments
+// ---------------------------------------------------------------------------
+
+export async function adminUpdateManufacturer(
+  manufacturerUid: string,
+  update: {
+    assignedCompanyName: string;
+    assignedBrands: string[];
+    approvedKeywords?: string[];
+    excludedKeywords?: string[];
+    manufacturerStatus: ManufacturerStatus;
+    contactPerson?: string;
+    contactPhone?: string;
+  },
+): Promise<void> {
+  const cleanCompany = clampText(update.assignedCompanyName, FIELD_LIMITS.COMPANY_MAX);
+  const cleanBrands = normalizeBrandList(update.assignedBrands).slice(
+    0,
+    FIELD_LIMITS.MAX_ASSIGNED_BRANDS,
+  );
+  const cleanApproved = normalizeKeywordList(update.approvedKeywords).slice(
+    0,
+    FIELD_LIMITS.MAX_APPROVED_KEYWORDS,
+  );
+  const cleanExcluded = normalizeKeywordList(update.excludedKeywords).slice(
+    0,
+    FIELD_LIMITS.MAX_APPROVED_KEYWORDS,
+  );
+  if (
+    update.manufacturerStatus === 'active' &&
+    !cleanCompany &&
+    cleanBrands.length === 0 &&
+    cleanApproved.length === 0
+  ) {
+    throw new Error('Assign a Company Name, Brand, or Approved Keyword before activating.');
+  }
+
+  const path = `users/${manufacturerUid}`;
+  const payload: Record<string, unknown> = {
+    role: 'manufacturer',
+    assignedCompanyName: cleanCompany,
+    assignedBrands: cleanBrands,
+    approvedKeywords: cleanApproved,
+    excludedKeywords: cleanExcluded,
+    manufacturerStatus: update.manufacturerStatus,
+    updatedAt: serverTimestamp(),
+  };
+  if (cleanCompany) payload.shopName = clampText(cleanCompany, FIELD_LIMITS.SHOP_NAME_MAX);
+  if (update.contactPerson !== undefined) {
+    payload.contactPerson = clampText(update.contactPerson, FIELD_LIMITS.OWNER_NAME_MAX);
+  }
+  if (update.contactPhone !== undefined) {
+    payload.contactPhone = clampText(update.contactPhone, FIELD_LIMITS.PHONE_MAX);
+  }
+
+  try {
+    await updateDoc(doc(db, 'users', manufacturerUid), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Manufacturer: Saved Pincode Clusters (`users/{uid}/pincode_clusters`)
+// ---------------------------------------------------------------------------
+
+export function mapPincodeClusterDoc(id: string, d: Record<string, unknown>): PincodeCluster {
+  return {
+    id,
+    name: String(d.name ?? ''),
+    pincodes: Array.isArray(d.pincodes)
+      ? parsePincodeList(d.pincodes.filter((p): p is string => typeof p === 'string').join(','))
+      : [],
+    createdAtMs: timestampToMs(d.createdAt),
+    updatedAtMs: timestampToMs(d.updatedAt),
+  };
+}
+
+export async function savePincodeCluster(
+  uid: string,
+  input: { id?: string; name: string; pincodes: string[] },
+): Promise<string> {
+  const name = clampText(input.name, FIELD_LIMITS.CLUSTER_NAME_MAX);
+  if (!name) throw new Error('Enter a name for this pincode cluster.');
+  const pincodes = parsePincodeList(input.pincodes.join(',')).slice(
+    0,
+    FIELD_LIMITS.MAX_PINCODES_PER_CLUSTER,
+  );
+  if (pincodes.length === 0) throw new Error('Add at least one valid 6-digit pincode.');
+
+  const ref = input.id
+    ? doc(db, 'users', uid, 'pincode_clusters', input.id)
+    : doc(collection(db, 'users', uid, 'pincode_clusters'));
+  const path = `users/${uid}/pincode_clusters/${ref.id}`;
+
+  try {
+    if (input.id) {
+      await updateDoc(ref, {
+        name,
+        pincodes,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        name,
+        pincodes,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return ref.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deletePincodeCluster(uid: string, clusterId: string): Promise<void> {
+  const path = `users/${uid}/pincode_clusters/${clusterId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'pincode_clusters', clusterId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
