@@ -21,9 +21,27 @@ import {
   type AiMemoryEntryType,
   type MemoryRetrievalContext,
 } from '../src/utils/aiMemory.ts';
+import { KeyedTtlCache } from './ttlCache.ts';
 
 const REFRESH_THROTTLE_MS = 15 * 60 * 1000;
+const MEMORY_CACHE_TTL_MS = 2 * 60 * 1000;
 const refreshLastRunByUid = new Map<string, number>();
+const memoryByUidCache = new KeyedTtlCache<AiMemoryEntry[]>(MEMORY_CACHE_TTL_MS, 200);
+
+export function computeGeneratedInsightDocId(input: {
+  title: string;
+  geoScope?: string;
+  keyword?: string;
+}): string {
+  const title = sanitizeMemoryText(input.title, 100);
+  const dedupKey = buildMemoryDedupKey({
+    type: 'generated_insight',
+    title,
+    geoScope: input.geoScope,
+    keyword: input.keyword,
+  });
+  return `ins_${crypto.createHash('sha1').update(dedupKey).digest('hex').slice(0, 14)}`;
+}
 
 function getEntriesCol(uid: string) {
   return getAdminDb().collection('manufacturer_ai_memory').doc(uid).collection('entries');
@@ -63,20 +81,26 @@ function normalizeEntryDoc(id: string, data: Record<string, unknown>): AiMemoryE
 }
 
 export async function listManufacturerMemory(uid: string): Promise<AiMemoryEntry[]> {
+  const cached = memoryByUidCache.get(uid);
+  if (cached) return [...cached];
   try {
     const snap = await getEntriesCol(uid).limit(100).get();
-    const entries = snap.docs.map((d) => normalizeEntryDoc(d.id, d.data() as Record<string, unknown>));
-    return entries.sort(
-      (a, b) =>
-        (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) ||
-        Date.parse(b.updatedAt || b.createdAt) - Date.parse(a.updatedAt || a.createdAt),
-    );
+    const entries = snap.docs
+      .map((d) => normalizeEntryDoc(d.id, d.data() as Record<string, unknown>))
+      .sort(
+        (a, b) =>
+          (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) ||
+          Date.parse(b.updatedAt || b.createdAt) - Date.parse(a.updatedAt || a.createdAt),
+      );
+    memoryByUidCache.set(uid, entries);
+    return [...entries];
   } catch {
     return [];
   }
 }
 
 async function enforceMemoryCap(uid: string): Promise<void> {
+  memoryByUidCache.delete(uid);
   const entries = await listManufacturerMemory(uid);
   if (entries.length <= AI_MEMORY_MAX_ENTRIES) return;
   const { evictedIds } = capMemoryEntries(entries, AI_MEMORY_MAX_ENTRIES);
@@ -88,6 +112,7 @@ async function enforceMemoryCap(uid: string): Promise<void> {
     batch.delete(col.doc(id));
   }
   await batch.commit();
+  memoryByUidCache.delete(uid);
 }
 
 export async function refreshManufacturerMemory(
@@ -202,6 +227,7 @@ export async function refreshManufacturerMemory(
         batch.set(col.doc(docId), stripUndefined(payload));
       }
       await batch.commit();
+      memoryByUidCache.delete(uid);
       await enforceMemoryCap(uid);
     }
 
@@ -245,7 +271,11 @@ export async function saveGeneratedInsight(
     geoScope: input.geoScope,
     keyword: input.keyword,
   });
-  const docId = `ins_${crypto.createHash('sha1').update(dedupKey).digest('hex').slice(0, 14)}`;
+  const docId = computeGeneratedInsightDocId({
+    title,
+    geoScope: input.geoScope,
+    keyword: input.keyword,
+  });
 
   try {
     const col = getEntriesCol(uid);
@@ -268,6 +298,7 @@ export async function saveGeneratedInsight(
         dedupKey,
       }),
     );
+    memoryByUidCache.delete(uid);
     await enforceMemoryCap(uid);
     return docId;
   } catch {
@@ -315,6 +346,7 @@ export async function saveUserMemoryNote(
   });
 
   await getEntriesCol(uid).doc(entryId).set(payload);
+  memoryByUidCache.delete(uid);
   await enforceMemoryCap(uid);
   return normalizeEntryDoc(entryId, payload);
 }
@@ -328,6 +360,7 @@ export async function deleteManufacturerMemoryEntry(
     throw new ManufacturerServiceError(400, 'Invalid memory entry ID.');
   }
   await getEntriesCol(uid).doc(cleanId).delete();
+  memoryByUidCache.delete(uid);
 }
 
 export async function recordManufacturerMemoryFeedback(
@@ -360,6 +393,7 @@ export async function recordManufacturerMemoryFeedback(
         patch.confidence = 'user_provided';
       }
       await col.doc(entryIdRaw).set(patch, { merge: true });
+      memoryByUidCache.delete(uid);
       return { entryId: entryIdRaw, saved: true };
     }
   }
@@ -384,6 +418,7 @@ export async function recordManufacturerMemoryFeedback(
       }),
     });
     await col.doc(newId).set(payload);
+    memoryByUidCache.delete(uid);
     await enforceMemoryCap(uid);
     return { entryId: newId, saved: true };
   }

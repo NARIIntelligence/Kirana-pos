@@ -172,9 +172,9 @@ export function SuperAdminDashboard({
         </nav>
       </header>
 
-      <main className="max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 flex-1">
-        <div className="mb-5 flex flex-wrap items-baseline justify-between gap-2">
-          <h1 className="text-xl font-semibold text-slate-900">{pageHeading}</h1>
+      <main className="max-w-7xl w-full mx-auto px-4 sm:px-6 pt-7 pb-6 sm:py-6 flex-1 scroll-mt-28 lg:scroll-mt-16">
+        <div className="pt-2 sm:pt-0 mb-5 flex flex-wrap items-baseline justify-between gap-2 scroll-mt-28 lg:scroll-mt-16">
+          <h1 className="text-xl font-semibold text-slate-900 leading-snug">{pageHeading}</h1>
           <span className="text-xs text-slate-500">Super Admin · {profile.email}</span>
         </div>
 

@@ -1,4 +1,5 @@
 import { auth } from './firebase';
+import { formatReadableFirestoreError } from '../utils/firestoreErrorFormat';
 
 export enum OperationType {
   CREATE = 'create',
@@ -11,6 +12,8 @@ export enum OperationType {
 
 export interface FirestoreErrorInfo {
   error: string;
+  code?: string;
+  details?: Record<string, unknown>;
   operationType: OperationType;
   path: string | null;
   authInfo: {
@@ -30,9 +33,16 @@ export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
   path: string | null,
+  details?: Record<string, unknown>,
 ): never {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code)
+      : undefined;
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
+    ...(code ? { code } : {}),
+    ...(details ? { details } : {}),
     authInfo: {
       userId: auth.currentUser?.uid,
       email: auth.currentUser?.email,
@@ -82,20 +92,5 @@ export function formatAuthError(error: unknown): string {
 }
 
 export function parseReadableFirestoreError(error: unknown): string {
-  if (!(error instanceof Error)) return 'Operation failed. Please try again.';
-  try {
-    const parsed = JSON.parse(error.message) as Partial<FirestoreErrorInfo>;
-    if (parsed.error) {
-      if (parsed.error.toLowerCase().includes('permission')) {
-        return `Permission denied on ${parsed.path || 'database'}. Verify your account role and deployed rules.`;
-      }
-      if (parsed.error.toLowerCase().includes('quota exceeded')) {
-        return 'Daily Firestore quota exceeded. Quota resets at midnight Pacific time.';
-      }
-      return parsed.error;
-    }
-  } catch {
-    // Plain error message
-  }
-  return error.message;
+  return formatReadableFirestoreError(error);
 }

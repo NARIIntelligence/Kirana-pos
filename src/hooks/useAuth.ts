@@ -13,6 +13,7 @@ import { formatAuthError, handleFirestoreError, OperationType, parseReadableFire
 import {
   ensureResellerReferralCode,
   ensureUserProfile,
+  flushTelemetryQueue,
   lookupReferralCode,
   mapUserProfileData,
   saveResellerProfile,
@@ -232,8 +233,14 @@ export function useAuth(): AuthState {
         if (!nextProfile) {
           const intendedPortal: AuthPortal = savedPortal ?? 'retailer';
           const identity = await resolveAuthIdentity(nextUser);
+          if (!active || currentSeq !== sessionSeq || auth.currentUser?.uid !== nextUser.uid) {
+            return;
+          }
           const referral =
             intendedPortal === 'retailer' ? await resolveReferralAttribution() : {};
+          if (!active || currentSeq !== sessionSeq || auth.currentUser?.uid !== nextUser.uid) {
+            return;
+          }
           const emailPrefix = identity.email.includes('@')
             ? identity.email.split('@')[0].trim()
             : '';
@@ -345,8 +352,11 @@ export function useAuth(): AuthState {
           },
           (err) => {
             if (!active || currentSeq !== sessionSeq) return;
-            setError(parseReadableFirestoreError(err));
-            handleFirestoreError(err, OperationType.GET, userPath);
+            try {
+              handleFirestoreError(err, OperationType.GET, userPath);
+            } catch (wrappedErr) {
+              setError(parseReadableFirestoreError(wrappedErr));
+            }
           },
         );
       } catch (err) {
@@ -536,9 +546,21 @@ export function useAuth(): AuthState {
 
   const logout = useCallback(async () => {
     setError('');
-    clearPendingPortal();
     setPortalNotice(null);
-    await signOut(auth);
+    clearPendingPortal();
+    try {
+      const currentUid = auth.currentUser?.uid;
+      if (currentUid) {
+        await Promise.race([
+          flushTelemetryQueue(currentUid).catch(() => undefined),
+          new Promise<void>((resolve) => window.setTimeout(resolve, 4000)),
+        ]);
+      }
+      await signOut(auth);
+    } finally {
+      clearPendingPortal();
+      setProfile(null);
+    }
   }, []);
 
   const renameShop = useCallback(

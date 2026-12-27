@@ -1456,9 +1456,9 @@ export function BlinkitImportTab({ globalProducts, onNotify }: BlinkitImportTabP
     : 0;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 pt-1 sm:pt-0 scroll-mt-28 lg:scroll-mt-20">
       {/* Step 1: Multi-Mode Search + 10–1,000 Fetch Limit */}
-      <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+      <section className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h2 className="text-sm font-semibold text-slate-900">
@@ -1473,7 +1473,7 @@ export function BlinkitImportTab({ globalProducts, onNotify }: BlinkitImportTabP
           <div
             role="tablist"
             aria-label="Catalog fetch mode"
-            className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start"
+            className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start max-w-full overflow-x-auto"
           >
             {(
               [

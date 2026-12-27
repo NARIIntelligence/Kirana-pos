@@ -7,7 +7,7 @@ import {
   saveRetailerOverride,
   upsertCustomProduct,
 } from '../../lib/firestoreOps';
-import { MergedProduct, UserProfile } from '../../types/models';
+import { CustomProduct, MergedProduct, RetailerOverride, UserProfile } from '../../types/models';
 import { extractCompanyName } from '../../utils/companyExtractor';
 import { formatINR, parseSafeNumber, round2 } from '../../utils/format';
 import { normalizeCustomProduct, searchMergedProducts } from '../../utils/inventory';
@@ -53,6 +53,9 @@ interface MyInventoryTabProps {
   retailerMeta?: Pick<UserProfile, 'shopName' | 'shopCategory' | 'state' | 'city' | 'pincode'>;
   mergedMap: Map<string, MergedProduct>;
   loading: boolean;
+  onOptimisticOverride?: (override: RetailerOverride) => void;
+  onOptimisticCustomProduct?: (product: CustomProduct) => void;
+  onOptimisticRemoveCustom?: (barcode: string) => void;
   onNotify: (kind: 'success' | 'error', text: string) => void;
 }
 
@@ -70,7 +73,16 @@ const EMPTY_CUSTOM = {
   unit: 'pcs',
 };
 
-export function MyInventoryTab({ uid, retailerMeta, mergedMap, loading, onNotify }: MyInventoryTabProps) {
+export function MyInventoryTab({
+  uid,
+  retailerMeta,
+  mergedMap,
+  loading,
+  onOptimisticOverride,
+  onOptimisticCustomProduct,
+  onOptimisticRemoveCustom,
+  onNotify,
+}: MyInventoryTabProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [sourceFilter, setSourceFilter] = useState<'all' | 'global' | 'custom'>('all');
   const [companyFilter, setCompanyFilter] = useState('all');
@@ -166,8 +178,15 @@ export function MyInventoryTab({ uid, retailerMeta, mergedMap, loading, onNotify
           product,
           retailerMeta,
         );
+        onOptimisticOverride?.({
+          barcode: product.barcode,
+          sellingPrice,
+          wholesaleCost,
+          stockQty,
+          updatedAtMs: Date.now(),
+        });
       } else {
-        await upsertCustomProduct(uid, {
+        const customPayload = {
           barcode: product.barcode,
           name: product.name,
           brand: product.brand,
@@ -179,6 +198,11 @@ export function MyInventoryTab({ uid, retailerMeta, mergedMap, loading, onNotify
           expiryDate: product.expiryDate,
           stockQty,
           unit: product.unit || 'pcs',
+        };
+        await upsertCustomProduct(uid, customPayload);
+        onOptimisticCustomProduct?.({
+          ...customPayload,
+          updatedAtMs: Date.now(),
         });
       }
       setEditingBarcode(null);
@@ -224,6 +248,10 @@ export function MyInventoryTab({ uid, retailerMeta, mergedMap, loading, onNotify
     setSavingKey('__custom__');
     try {
       await upsertCustomProduct(uid, parsed.data);
+      onOptimisticCustomProduct?.({
+        ...parsed.data,
+        updatedAtMs: Date.now(),
+      });
       setModalOpen(false);
       setCustomForm(EMPTY_CUSTOM);
       onNotify('success', `Saved custom product ${parsed.data.name}.`);
@@ -242,6 +270,7 @@ export function MyInventoryTab({ uid, retailerMeta, mergedMap, loading, onNotify
     setSavingKey(product.barcode);
     try {
       await deleteCustomProduct(uid, product.barcode);
+      onOptimisticRemoveCustom?.(product.barcode);
       onNotify('success', `Deleted ${product.name}.`);
     } catch (err) {
       onNotify('error', parseReadableFirestoreError(err));

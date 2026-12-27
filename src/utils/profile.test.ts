@@ -138,3 +138,74 @@ test('validateManufacturerInquiry validates required brand, contact, phone, and 
   });
   assert.equal(badEmail.ok, false);
 });
+
+test('buildNewUserProfileFields produces Firestore-rules-compliant payloads for all 4 roles', async () => {
+  const { buildNewUserProfileFields } = await import('./profile');
+
+  // Retailer with whitespace-only shopName falls back cleanly to non-empty default
+  const retailer = buildNewUserProfileFields({
+    email: '  salmonbhaibhaibhai62@gmail.com  ',
+    role: 'retailer',
+    requestedShopName: '    ',
+    referredByResellerUid: 'reseller_123',
+    referredByCode: ' qb-test99 ',
+  });
+  assert.equal(retailer.email, 'salmonbhaibhaibhai62@gmail.com');
+  assert.equal(retailer.role, 'retailer');
+  assert.equal(retailer.shopName, 'My Retail Store');
+  assert.equal(retailer.subscriptionStatus, 'inactive');
+  assert.equal(retailer.referredByResellerUid, 'reseller_123');
+  assert.equal(retailer.referredByCode, 'QB-TEST99');
+  assert.equal('manufacturerStatus' in retailer, false);
+  assert.equal('resellerStatus' in retailer, false);
+
+  // Retailer ignores invalid/empty referral pair
+  const retailerBadRef = buildNewUserProfileFields({
+    email: 'shop@example.com',
+    role: 'retailer',
+    requestedShopName: 'Demo Mart',
+    referredByResellerUid: '   ',
+    referredByCode: 'AB',
+  });
+  assert.equal('referredByResellerUid' in retailerBadRef, false);
+  assert.equal('referredByCode' in retailerBadRef, false);
+
+  // Manufacturer starts strictly in pending_approval with empty scope arrays
+  const manufacturer = buildNewUserProfileFields({
+    email: 'brand@example.com',
+    role: 'manufacturer',
+    manufacturerCompanyName: '   ',
+    manufacturerContactPerson: 'Raj',
+    manufacturerContactPhone: '9876543210',
+  });
+  assert.equal(manufacturer.role, 'manufacturer');
+  assert.equal(manufacturer.shopName, 'Manufacturer Account');
+  assert.equal(manufacturer.manufacturerStatus, 'pending_approval');
+  assert.equal(manufacturer.assignedCompanyName, '');
+  assert.deepEqual(manufacturer.assignedBrands, []);
+  assert.equal('approvedKeywords' in manufacturer, false);
+  assert.equal('excludedKeywords' in manufacturer, false);
+  assert.equal('subscriptionStatus' in manufacturer, false);
+
+  // Reseller gets Partner shopName and active status without subscription fields
+  const reseller = buildNewUserProfileFields({
+    email: 'partner@example.com',
+    role: 'reseller',
+    resellerFullName: 'Aman Verma',
+    referralCode: 'qb-aman01',
+  });
+  assert.equal(reseller.role, 'reseller');
+  assert.equal(reseller.shopName, 'Partner — Aman Verma');
+  assert.equal(reseller.resellerStatus, 'active');
+  assert.equal(reseller.referralCode, 'QB-AMAN01');
+  assert.equal('subscriptionStatus' in reseller, false);
+
+  // Super Admin has minimal non-empty payload
+  const admin = buildNewUserProfileFields({
+    email: 'houseofnari797@gmail.com',
+    role: 'super_admin',
+  });
+  assert.equal(admin.role, 'super_admin');
+  assert.equal(admin.shopName, 'Catalog Administration');
+});
+

@@ -17,6 +17,8 @@ interface WholesaleBillsTabProps {
   wholesaleBills: WholesaleBill[];
   mergedMap: Map<string, MergedProduct>;
   loading: boolean;
+  onOptimisticWholesaleSave?: (savedBill: WholesaleBill, previousBill: WholesaleBill | null) => void;
+  onOptimisticWholesaleDelete?: (bill: WholesaleBill) => void;
   onNotify: (kind: 'success' | 'error', text: string) => void;
 }
 
@@ -26,6 +28,8 @@ export function WholesaleBillsTab({
   wholesaleBills,
   mergedMap,
   loading,
+  onOptimisticWholesaleSave,
+  onOptimisticWholesaleDelete,
   onNotify,
 }: WholesaleBillsTabProps) {
   const [formOpen, setFormOpen] = useState(false);
@@ -163,7 +167,7 @@ export function WholesaleBillsTab({
     }
     setSaving(true);
     try {
-      await saveWholesaleBillWithStockSync(
+      const savedBill = await saveWholesaleBillWithStockSync(
         uid,
         {
           id: editingBill?.id,
@@ -176,6 +180,7 @@ export function WholesaleBillsTab({
         mergedMap,
         retailerMeta,
       );
+      onOptimisticWholesaleSave?.(savedBill, editingBill);
       setFormOpen(false);
       setEditingBill(null);
       onNotify(
@@ -199,6 +204,7 @@ export function WholesaleBillsTab({
     setSaving(true);
     try {
       await deleteWholesaleBillWithStockSync(uid, bill, mergedMap, retailerMeta);
+      onOptimisticWholesaleDelete?.(bill);
       onNotify('success', 'Wholesale bill deleted and stock reversed.');
     } catch (err) {
       onNotify('error', parseReadableFirestoreError(err));

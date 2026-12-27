@@ -126,6 +126,14 @@
           "type": "array",
           "description": "Exact brand names assigned by Super Admin to a manufacturer."
         },
+        "approvedKeywords": {
+          "type": "array",
+          "description": "Approved product/brand keywords assigned by Super Admin to a manufacturer."
+        },
+        "excludedKeywords": {
+          "type": "array",
+          "description": "Excluded keywords assigned by Super Admin to a manufacturer."
+        },
         "manufacturerStatus": {
           "type": "string",
           "enum": ["pending_approval", "active", "suspended"],
@@ -761,6 +769,24 @@
         "lastUsedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["type", "title", "summary", "tags", "confidence", "createdAt", "updatedAt", "lastUsedAt"]
+    },
+    "DailyPnl": {
+      "title": "DailyPnl",
+      "description": "Compact daily P&L rollup per retailer (1 doc/day) updated during batched telemetry flush and wholesale bill mutations.",
+      "type": "object",
+      "properties": {
+        "dateKey": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "salesRevenue": { "type": "number" },
+        "salesCost": { "type": "number" },
+        "salesProfit": { "type": "number" },
+        "billCount": { "type": "number" },
+        "cashTotal": { "type": "number" },
+        "upiTotal": { "type": "number" },
+        "cardTotal": { "type": "number" },
+        "wholesaleTotal": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["dateKey", "salesRevenue", "salesCost", "salesProfit", "billCount", "cashTotal", "upiTotal", "cardTotal", "wholesaleTotal", "updatedAt"]
     }
   },
   "firestore": {
@@ -807,6 +833,10 @@
     "/retailers/{uid}/wholesale_bills/{billId}": {
       "schema": { "$ref": "#/entities/WholesaleBill" },
       "description": "Retailer-private wholesale purchase invoices."
+    },
+    "/retailers/{uid}/daily_pnl/{dateKey}": {
+      "schema": { "$ref": "#/entities/DailyPnl" },
+      "description": "Retailer-private compact daily P&L rollup (1 doc per YYYY-MM-DD) for instant Month/Custom KPI views."
     },
     "/users/{uid}/pincode_clusters/{clusterId}": {
       "schema": { "$ref": "#/entities/PincodeCluster" },

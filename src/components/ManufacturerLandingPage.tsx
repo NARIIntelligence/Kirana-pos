@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { useLandingConfig } from '../hooks/useLandingConfig';
 import { useManufacturerCmsConfig } from '../hooks/useManufacturerCmsConfig';
+import { usePublicCatalogSummary } from '../hooks/usePublicCatalogSummary';
 import { useSubscriptionConfig } from '../hooks/useSubscriptionConfig';
 import { parseReadableFirestoreError } from '../lib/firestoreErrors';
 import { submitManufacturerInquiry } from '../lib/firestoreOps';
@@ -31,6 +32,9 @@ import { formatINR } from '../utils/format';
 import { formatWhatsappDigits } from '../utils/landingDefaults';
 import { validateManufacturerInquiry } from '../utils/profile';
 import { computeYearlyPrice } from '../utils/subscription';
+import { ManufacturerScreenGlimpse } from './ManufacturerScreenGlimpse';
+import { PublicFmcgHousesSection } from './PublicFmcgHousesSection';
+import { PublicLandingAiChat } from './PublicLandingAiChat';
 
 interface ManufacturerLandingPageProps {
   onBackHome: () => void;
@@ -96,6 +100,7 @@ export function ManufacturerLandingPage({
   const { config: siteConfig } = useLandingConfig();
   const { config: liveConfig } = useManufacturerCmsConfig();
   const { config: liveSubConfig } = useSubscriptionConfig();
+  const { summary: catalogSummary, loading: loadingCatalogSummary } = usePublicCatalogSummary();
   const cfg = previewConfig ?? liveConfig;
   const subConfig = previewSubConfig ?? liveSubConfig;
   const yearlyPrice = computeYearlyPrice(subConfig.monthlyPrice, subConfig.yearlyDiscountPercent);
@@ -106,6 +111,7 @@ export function ManufacturerLandingPage({
   const [submitting, setSubmitting] = useState(false);
   const [submittedBrand, setSubmittedBrand] = useState('');
   const [formError, setFormError] = useState('');
+  const [aiPromptRequest, setAiPromptRequest] = useState<{ id: number; text: string } | null>(null);
 
   const scrollToSection = (id: string) => {
     const el = document.getElementById(id);
@@ -341,6 +347,21 @@ export function ManufacturerLandingPage({
             </div>
           </div>
         </section>
+
+        {/* Live FMCG Houses Showcase Band */}
+        <PublicFmcgHousesSection
+          summary={catalogSummary}
+          loading={loadingCatalogSummary}
+          dark
+          onAskAi={(question) => setAiPromptRequest({ id: Date.now(), text: question })}
+          onOpenManufacturerOnboard={() => scrollToSection('onboard')}
+        />
+
+        {/* Interactive Manufacturer Intelligence Universe Glimpse */}
+        <ManufacturerScreenGlimpse
+          summary={catalogSummary}
+          onRequestAccess={() => scrollToSection('onboard')}
+        />
 
         {/* Section 2 — How Manufacturers Benefit (Light White 6-Card Grid) */}
         {cfg.capabilities.visible && (
@@ -916,6 +937,19 @@ export function ManufacturerLandingPage({
             </div>
           </section>
         )}
+
+        {/* Public Universal AI Assistant (Embedded + Floating Bubble) */}
+        <PublicLandingAiChat
+          isPreview={isPreview}
+          externalPrompt={aiPromptRequest}
+          onConsumeExternalPrompt={() => setAiPromptRequest(null)}
+          handlers={{
+            onRetailerSignup: () => onOpenRetailerAuth?.('signup'),
+            onManufacturerOnboard: () => scrollToSection('onboard'),
+            onManufacturerLanding: () => scrollToSection('platform-glimpse'),
+            onPartnerProgram: () => onOpenPartnerAuth?.('signup'),
+          }}
+        />
       </main>
 
       {/* Section 6 — Dark Slate Manufacturer Footer */}

@@ -11,6 +11,7 @@ import { ResellerDashboard } from './components/reseller/ResellerDashboard';
 import { RetailerDashboard } from './components/retailer/RetailerDashboard';
 import {
   type AuthPortal,
+  clearPendingPortal,
   REFERRAL_SESSION_KEY,
   savePendingPortal,
   useAuth,
@@ -143,8 +144,27 @@ function AppShell() {
   }, [authState]);
 
   const handleLogout = useCallback(async () => {
-    await authState.logout();
-    setUnauthView('landing');
+    clearPendingPortal();
+    setAuthInitialPortal('retailer');
+    setAuthInitialMode('signin');
+    try {
+      await authState.logout();
+    } finally {
+      clearPendingPortal();
+      setUnauthView('landing');
+    }
+  }, [authState]);
+
+  const handleSetupErrorSignOut = useCallback(async () => {
+    clearPendingPortal();
+    setAuthInitialPortal('retailer');
+    setAuthInitialMode('signin');
+    try {
+      await authState.logout();
+    } finally {
+      clearPendingPortal();
+      setUnauthView('auth');
+    }
   }, [authState]);
 
   useEffect(() => {
@@ -159,6 +179,42 @@ function AppShell() {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
         <div className="text-sm text-slate-600">Loading QuickBill Global...</div>
+      </div>
+    );
+  }
+
+  if (authState.user && !authState.profile && authState.error) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-6 shadow-sm">
+          <h1 className="text-lg font-semibold text-slate-900">Account setup could not finish</h1>
+          <p className="mt-1 text-xs text-slate-500">
+            Signed in as <span className="font-medium text-slate-700">{authState.user.email || 'your account'}</span>
+          </p>
+          <div
+            role="alert"
+            className="mt-4 px-3.5 py-2.5 text-xs leading-relaxed text-red-900 bg-red-50 border border-red-200 rounded-lg"
+          >
+            {authState.error}
+          </div>
+          <div className="mt-5 flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="flex-1 h-10 px-4 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors"
+            >
+              Retry Sign-In
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleSetupErrorSignOut()}
+              className="h-10 px-4 text-sm font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg transition-colors"
+            >
+              Sign Out
+            </button>
+          </div>
+        </div>
+        <Toast toast={toast} onDismiss={() => setToast(null)} />
       </div>
     );
   }
@@ -265,6 +321,18 @@ function AppShell() {
         wholesaleBills={catalog.wholesaleBills}
         loadingGlobal={catalog.loadingGlobal}
         loadingRetailer={catalog.loadingRetailer}
+        loadingWholesale={catalog.loadingWholesale}
+        pendingSyncOps={catalog.pendingSyncOps}
+        pendingSyncSkus={catalog.pendingSyncSkus}
+        isSyncingTelemetry={catalog.isSyncingTelemetry}
+        onLoadWholesaleBills={catalog.loadWholesaleBills}
+        onSyncNow={catalog.syncNow}
+        onOptimisticOverride={catalog.applyOptimisticOverride}
+        onOptimisticCustomProduct={catalog.applyOptimisticCustomProduct}
+        onOptimisticRemoveCustom={catalog.removeOptimisticCustomProduct}
+        onOptimisticPosSale={catalog.applyOptimisticPosSale}
+        onOptimisticWholesaleSave={catalog.applyOptimisticWholesaleSave}
+        onOptimisticWholesaleDelete={catalog.removeOptimisticWholesale}
         onSaveProfile={authState.saveProfile}
         onLogout={handleLogout}
         onNotify={notify}

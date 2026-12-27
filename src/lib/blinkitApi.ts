@@ -47,22 +47,36 @@ async function postSuperAdminApi<T>(
     signal,
   });
 
+  const rawText = await res.text();
   let data: unknown = null;
-  try {
-    data = await res.json();
-  } catch {
-    data = null;
+  if (rawText) {
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      data = null;
+    }
   }
 
   if (!res.ok) {
-    const errMsg =
+    if (
       data &&
       typeof data === 'object' &&
       'error' in data &&
-      typeof (data as { error?: unknown }).error === 'string'
-        ? (data as { error: string }).error
-        : `Request failed (${res.status}).`;
-    throw new Error(errMsg);
+      typeof (data as { error?: unknown }).error === 'string' &&
+      (data as { error: string }).error.trim()
+    ) {
+      throw new Error((data as { error: string }).error);
+    }
+    if (res.status === 502 || res.status === 503 || res.status === 504) {
+      throw new Error(
+        `Backend service temporarily unavailable (HTTP ${res.status}). Wait 15 seconds and retry, or check Cloud Run logs and DATABLUE_API_KEY.`,
+      );
+    }
+    throw new Error(`Request failed (${res.status}).`);
+  }
+
+  if (data === null) {
+    throw new Error('Unexpected non-JSON response from server. Please retry.');
   }
 
   return data as T;

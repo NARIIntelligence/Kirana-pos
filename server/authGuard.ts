@@ -223,6 +223,22 @@ export async function requireActiveManufacturer(
 }
 
 /**
+ * Cryptographically verifies the Authorization Bearer Firebase ID token and returns the decoded claims.
+ * Throws an error with HTTP status on missing/invalid tokens.
+ */
+export async function verifyBearerIdToken(req: Request) {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    throw new Error('Missing or invalid Authorization Bearer token.');
+  }
+  const idToken = authHeader.slice(7).trim();
+  if (!idToken) {
+    throw new Error('Authentication token is empty.');
+  }
+  return getAuth(getAdminApp()).verifyIdToken(idToken);
+}
+
+/**
  * Lightweight Firebase ID token verification for shared read-only proxy routes (e.g., /api/geo/*).
  * Zero Firestore reads or IAM roles required.
  */
@@ -232,21 +248,12 @@ export async function requireSignedIn(
   next: NextFunction,
 ): Promise<void> {
   try {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      res.status(401).json({ error: 'Missing or invalid Authorization Bearer token.' });
-      return;
-    }
-    const idToken = authHeader.slice(7).trim();
-    if (!idToken) {
-      res.status(401).json({ error: 'Authentication token is empty.' });
-      return;
-    }
-    await getAuth(getAdminApp()).verifyIdToken(idToken);
+    await verifyBearerIdToken(req);
     next();
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Authentication failed.';
     res.status(401).json({ error: `Unauthorized: ${message}` });
   }
 }
+
 

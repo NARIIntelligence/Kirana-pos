@@ -1,13 +1,16 @@
-import { collection, onSnapshot, orderBy, query, where } from 'firebase/firestore';
+import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Lock, LogOut } from 'lucide-react';
+import { CheckCircle2, CloudUpload, Lock, LogOut, RefreshCw } from 'lucide-react';
 import { useSubscriptionConfig } from '../../hooks/useSubscriptionConfig';
 import { db } from '../../lib/firebase';
 import { mapSubscriptionPaymentDoc } from '../../lib/firestoreOps';
 import {
+  CustomProduct,
   MergedProduct,
+  RetailerOverride,
   RetailerProfileInput,
   SalesBill,
+  SalesBillItem,
   SubscriptionPayment,
   UserProfile,
   WholesaleBill,
@@ -34,6 +37,18 @@ interface RetailerDashboardProps {
   wholesaleBills: WholesaleBill[];
   loadingGlobal: boolean;
   loadingRetailer: boolean;
+  loadingWholesale: boolean;
+  pendingSyncOps: number;
+  pendingSyncSkus: number;
+  isSyncingTelemetry: boolean;
+  onLoadWholesaleBills: (force?: boolean) => Promise<void>;
+  onSyncNow: () => Promise<{ flushedOps: number; remainingOps: number }>;
+  onOptimisticOverride: (override: RetailerOverride) => void;
+  onOptimisticCustomProduct: (product: CustomProduct) => void;
+  onOptimisticRemoveCustom: (barcode: string) => void;
+  onOptimisticPosSale: (items: SalesBillItem[]) => void;
+  onOptimisticWholesaleSave: (savedBill: WholesaleBill, previousBill: WholesaleBill | null) => void;
+  onOptimisticWholesaleDelete: (bill: WholesaleBill) => void;
   onSaveProfile: (input: RetailerProfileInput) => Promise<RetailerProfileInput>;
   onLogout: () => Promise<void>;
   onNotify: (kind: 'success' | 'error', text: string) => void;
@@ -55,6 +70,18 @@ export function RetailerDashboard({
   wholesaleBills,
   loadingGlobal,
   loadingRetailer,
+  loadingWholesale,
+  pendingSyncOps,
+  pendingSyncSkus,
+  isSyncingTelemetry,
+  onLoadWholesaleBills,
+  onSyncNow,
+  onOptimisticOverride,
+  onOptimisticCustomProduct,
+  onOptimisticRemoveCustom,
+  onOptimisticPosSale,
+  onOptimisticWholesaleSave,
+  onOptimisticWholesaleDelete,
   onSaveProfile,
   onLogout,
   onNotify,
@@ -105,6 +132,25 @@ export function RetailerDashboard({
     if (!isLocked) return activeTab;
     return activeTab === 'profile' ? 'profile' : 'subscription';
   }, [isLocked, activeTab]);
+
+  // Lazy-load wholesale bills ONLY when the retailer opens Wholesale Bills or Profit & Loss
+  useEffect(() => {
+    if (currentTab === 'wholesale' || currentTab === 'pnl') {
+      void onLoadWholesaleBills();
+    }
+  }, [currentTab, onLoadWholesaleBills]);
+
+  const handleManualSync = useCallback(async () => {
+    if (isSyncingTelemetry) return;
+    try {
+      const res = await onSyncNow();
+      if (res.flushedOps > 0) {
+        onNotify('success', 'Store inventory & sales telemetry synced.');
+      }
+    } catch {
+      onNotify('error', 'Sync paused — pending changes remain saved offline and will retry automatically.');
+    }
+  }, [isSyncingTelemetry, onSyncNow, onNotify]);
 
   const statusPill = useMemo(() => {
     if (effectiveState.isTrialActive) {
@@ -191,6 +237,30 @@ export function RetailerDashboard({
             </nav>
 
             <div className="flex items-center gap-2 shrink-0">
+              {isSyncingTelemetry ? (
+                <span className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-600 whitespace-nowrap">
+                  <RefreshCw className="w-3 h-3 animate-spin" />
+                  Syncing
+                </span>
+              ) : pendingSyncOps > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => void handleManualSync()}
+                  title="Queued stock & analytics updates sync automatically every 15 minutes. Click to sync now."
+                  className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 hover:bg-amber-100 px-2 py-1 text-[11px] font-semibold text-amber-800 transition-colors whitespace-nowrap"
+                >
+                  <CloudUpload className="w-3 h-3" />
+                  {pendingSyncSkus > 0 ? `${pendingSyncSkus} queued` : `${pendingSyncOps} queued`} · Sync now
+                </button>
+              ) : (
+                <span
+                  title="All sales, stock, and analytics changes are synced"
+                  className="hidden md:inline-flex items-center gap-1 rounded-md border border-emerald-200/80 bg-emerald-50/70 px-2 py-1 text-[11px] font-medium text-emerald-700 whitespace-nowrap"
+                >
+                  <CheckCircle2 className="w-3 h-3" />
+                  Synced
+                </span>
+              )}
               <button
                 type="button"
                 onClick={() => setActiveTab('subscription')}
@@ -252,6 +322,7 @@ export function RetailerDashboard({
               mergedMap={mergedMap}
               existingBillsCount={salesBills.length}
               loadingCatalog={loadingGlobal || loadingRetailer}
+              onOptimisticPosSale={onOptimisticPosSale}
               onPrintBill={handlePrintBill}
               onNotify={onNotify}
             />
@@ -269,6 +340,9 @@ export function RetailerDashboard({
               }}
               mergedMap={mergedMap}
               loading={loadingGlobal || loadingRetailer}
+              onOptimisticOverride={onOptimisticOverride}
+              onOptimisticCustomProduct={onOptimisticCustomProduct}
+              onOptimisticRemoveCustom={onOptimisticRemoveCustom}
               onNotify={onNotify}
             />
           )}
@@ -285,16 +359,19 @@ export function RetailerDashboard({
               }}
               wholesaleBills={wholesaleBills}
               mergedMap={mergedMap}
-              loading={loadingRetailer}
+              loading={loadingRetailer || loadingWholesale}
+              onOptimisticWholesaleSave={onOptimisticWholesaleSave}
+              onOptimisticWholesaleDelete={onOptimisticWholesaleDelete}
               onNotify={onNotify}
             />
           )}
 
           {currentTab === 'pnl' && (
             <ProfitLossTab
+              uid={profile.uid}
               salesBills={salesBills}
               wholesaleBills={wholesaleBills}
-              loading={loadingRetailer}
+              loading={loadingRetailer || loadingWholesale}
               onReprint={handlePrintBill}
             />
           )}

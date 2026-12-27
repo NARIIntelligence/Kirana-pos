@@ -106,32 +106,67 @@ service cloud.firestore {
       );
     }
 
-    // Validation blueprints
-    function isValidUserProfile(data) {
+    function isValidUserTimestamp(ts) {
+      return ts is timestamp && (
+        ts == request.time
+        || (ts >= request.time - duration.value(120, 's') && ts <= request.time + duration.value(120, 's'))
+      );
+    }
+
+    function isValidUserCreateBase(data) {
       return data.keys().hasAll(['email', 'role', 'shopName', 'createdAt', 'updatedAt'])
+        && data.email is string && data.email.size() <= 254
+        && data.shopName is string && data.shopName.size() >= 1 && data.shopName.size() <= 120
+        && isValidUserTimestamp(data.createdAt)
+        && isValidUserTimestamp(data.updatedAt);
+    }
+
+    function isValidUserCreateRetailer(data) {
+      return data.role == 'retailer'
         && data.keys().hasOnly([
           'email',
           'role',
           'shopName',
-          'ownerName',
-          'phone',
-          'shopCategory',
-          'address',
-          'state',
-          'city',
-          'pincode',
-          'gstin',
-          'receiptFooter',
+          'subscriptionStatus',
           'referredByResellerUid',
           'referredByCode',
-          'subscriptionStatus',
-          'subscriptionPlan',
-          'subscriptionStartAt',
-          'subscriptionExpiresAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && (!('subscriptionStatus' in data) || data.subscriptionStatus == 'inactive')
+        && (!('referredByResellerUid' in data) || (data.referredByResellerUid is string && data.referredByResellerUid.size() <= 128))
+        && (!('referredByCode' in data) || (data.referredByCode is string && data.referredByCode.size() <= 24));
+    }
+
+    function isValidUserCreateReseller(data) {
+      return data.role == 'reseller'
+        && data.keys().hasOnly([
+          'email',
+          'role',
+          'shopName',
           'fullName',
+          'phone',
+          'city',
           'upiId',
           'referralCode',
           'resellerStatus',
+          'createdAt',
+          'updatedAt'
+        ])
+        && (!('resellerStatus' in data) || data.resellerStatus == 'active')
+        && (!('fullName' in data) || (data.fullName is string && data.fullName.size() <= 120))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 20))
+        && (!('city' in data) || (data.city is string && data.city.size() <= 80))
+        && (!('upiId' in data) || (data.upiId is string && data.upiId.size() <= 100))
+        && (!('referralCode' in data) || (data.referralCode is string && data.referralCode.size() <= 24));
+    }
+
+    function isValidUserCreateManufacturer(data) {
+      return data.role == 'manufacturer'
+        && data.keys().hasOnly([
+          'email',
+          'role',
+          'shopName',
           'assignedCompanyName',
           'assignedBrands',
           'approvedKeywords',
@@ -142,6 +177,63 @@ service cloud.firestore {
           'createdAt',
           'updatedAt'
         ])
+        && 'manufacturerStatus' in data
+        && data.manufacturerStatus == 'pending_approval'
+        && (!('assignedCompanyName' in data) || data.assignedCompanyName == '')
+        && (!('assignedBrands' in data) || (data.assignedBrands is list && data.assignedBrands.size() == 0))
+        && (!('approvedKeywords' in data) || (data.approvedKeywords is list && data.approvedKeywords.size() == 0))
+        && (!('excludedKeywords' in data) || (data.excludedKeywords is list && data.excludedKeywords.size() == 0))
+        && (!('contactPerson' in data) || (data.contactPerson is string && data.contactPerson.size() <= 120))
+        && (!('contactPhone' in data) || (data.contactPhone is string && data.contactPhone.size() <= 20));
+    }
+
+    function isValidUserCreateAdmin(data) {
+      return data.role == 'super_admin'
+        && isBootstrappedAdmin()
+        && data.keys().hasOnly(['email', 'role', 'shopName', 'createdAt', 'updatedAt']);
+    }
+
+    function hasOnlyAllowedUserKeys(data) {
+      return data.keys().removeAll([
+        'email',
+        'role',
+        'shopName',
+        'ownerName',
+        'phone',
+        'shopCategory',
+        'address',
+        'state',
+        'city',
+        'pincode',
+        'gstin',
+        'receiptFooter',
+        'referredByResellerUid',
+        'referredByCode',
+        'createdAt',
+        'updatedAt'
+      ]).hasOnly([
+        'subscriptionStatus',
+        'subscriptionPlan',
+        'subscriptionStartAt',
+        'subscriptionExpiresAt',
+        'fullName',
+        'upiId',
+        'referralCode',
+        'resellerStatus',
+        'assignedCompanyName',
+        'assignedBrands',
+        'approvedKeywords',
+        'excludedKeywords',
+        'manufacturerStatus',
+        'contactPerson',
+        'contactPhone'
+      ]);
+    }
+
+    // Validation blueprints
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['email', 'role', 'shopName', 'createdAt', 'updatedAt'])
+        && hasOnlyAllowedUserKeys(data)
         && data.email is string && data.email.size() <= 254
         && data.role is string && data.role in ['retailer', 'super_admin', 'reseller', 'manufacturer']
         && data.shopName is string && data.shopName.size() >= 1 && data.shopName.size() <= 120
@@ -168,9 +260,9 @@ service cloud.firestore {
         && (!('referralCode' in data) || (data.referralCode is string && data.referralCode.size() <= 24))
         && (!('resellerStatus' in data) || (data.resellerStatus is string && data.resellerStatus in ['active', 'suspended']))
         && (!('assignedCompanyName' in data) || (data.assignedCompanyName is string && data.assignedCompanyName.size() <= 160))
-        && (!('assignedBrands' in data) || (data.assignedBrands is list && data.assignedBrands.size() <= 50))
-        && (!('approvedKeywords' in data) || (data.approvedKeywords is list && data.approvedKeywords.size() <= 50))
-        && (!('excludedKeywords' in data) || (data.excludedKeywords is list && data.excludedKeywords.size() <= 50))
+        && (!('assignedBrands' in data) || (data.assignedBrands is list && data.assignedBrands.size() <= 100))
+        && (!('approvedKeywords' in data) || (data.approvedKeywords is list && data.approvedKeywords.size() <= 100))
+        && (!('excludedKeywords' in data) || (data.excludedKeywords is list && data.excludedKeywords.size() <= 100))
         && (!('manufacturerStatus' in data) || (data.manufacturerStatus is string && data.manufacturerStatus in ['pending_approval', 'active', 'suspended']))
         && (!('contactPerson' in data) || (data.contactPerson is string && data.contactPerson.size() <= 120))
         && (!('contactPhone' in data) || (data.contactPhone is string && data.contactPhone.size() <= 20))
@@ -689,53 +781,23 @@ service cloud.firestore {
 
     // 1. User profiles (PII isolated to owner, super_admin, or referring reseller for their own referred shops)
     match /users/{uid} {
-      allow get: if isValidId(uid) && (
-        isOwner(uid)
+      allow get: if isOwner(uid)
         || isSuperAdmin()
-        || (isReseller() && existing().referredByResellerUid == request.auth.uid)
-      );
+        || (isReseller() && resource != null && existing().referredByResellerUid == request.auth.uid);
       allow list: if isSuperAdmin()
         || (isReseller() && resource.data.referredByResellerUid == request.auth.uid);
       allow create: if isOwner(uid)
-        && isValidId(uid)
-        && isValidUserProfile(incoming())
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time
+        && isValidUserCreateBase(incoming())
         && (
-          (
-            incoming().role == 'retailer'
-            && (!('subscriptionStatus' in incoming()) || incoming().subscriptionStatus == 'inactive')
-            && !('subscriptionStartAt' in incoming())
-            && !('subscriptionExpiresAt' in incoming())
-            && !('resellerStatus' in incoming())
-          )
-          || (
-            incoming().role == 'reseller'
-            && (!('resellerStatus' in incoming()) || incoming().resellerStatus == 'active')
-            && !('subscriptionStatus' in incoming())
-            && !('subscriptionStartAt' in incoming())
-            && !('subscriptionExpiresAt' in incoming())
-          )
-          || (
-            incoming().role == 'manufacturer'
-            && 'manufacturerStatus' in incoming()
-            && incoming().manufacturerStatus == 'pending_approval'
-            && (!('assignedCompanyName' in incoming()) || incoming().assignedCompanyName == '')
-            && (!('assignedBrands' in incoming()) || (incoming().assignedBrands is list && incoming().assignedBrands.size() == 0))
-            && (!('approvedKeywords' in incoming()) || (incoming().approvedKeywords is list && incoming().approvedKeywords.size() == 0))
-            && (!('excludedKeywords' in incoming()) || (incoming().excludedKeywords is list && incoming().excludedKeywords.size() == 0))
-            && !('subscriptionStatus' in incoming())
-            && !('subscriptionStartAt' in incoming())
-            && !('subscriptionExpiresAt' in incoming())
-            && !('resellerStatus' in incoming())
-          )
-          || (incoming().role == 'super_admin' && isBootstrappedAdmin())
+          isValidUserCreateRetailer(incoming())
+          || isValidUserCreateReseller(incoming())
+          || isValidUserCreateManufacturer(incoming())
+          || isValidUserCreateAdmin(incoming())
         );
-      allow update: if isValidId(uid)
-        && isValidUserProfile(incoming())
+      allow update: if isValidUserProfile(incoming())
         && incoming().email == existing().email
         && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
+        && isValidUserTimestamp(incoming().updatedAt)
         && (
           (isOwner(uid) && incoming().role == existing().role && incoming().diff(existing()).affectedKeys().hasOnly([
             'shopName',
@@ -937,8 +999,8 @@ service cloud.firestore {
 
     // 2e. Retailer UPI subscription payment submissions
     match /subscription_payments/{paymentId} {
-      allow get: if isValidId(paymentId) && isSignedIn() && (isSuperAdmin() || existing().retailerUid == request.auth.uid);
-      allow list: if isSuperAdmin() || (isSignedIn() && resource.data.retailerUid == request.auth.uid);
+      allow get: if isValidId(paymentId) && isSignedIn() && (existing().retailerUid == request.auth.uid || isSuperAdmin());
+      allow list: if (isSignedIn() && resource.data.retailerUid == request.auth.uid) || isSuperAdmin();
       allow create: if isSignedIn()
         && isValidId(paymentId)
         && isValidSubscriptionPayment(incoming())
@@ -958,8 +1020,8 @@ service cloud.firestore {
 
     // 2f. Reseller commission payout ledger
     match /reseller_commissions/{commissionId} {
-      allow get: if isValidId(commissionId) && isSignedIn() && (isSuperAdmin() || existing().resellerUid == request.auth.uid);
-      allow list: if isSuperAdmin() || (isSignedIn() && resource.data.resellerUid == request.auth.uid);
+      allow get: if isValidId(commissionId) && isSignedIn() && (existing().resellerUid == request.auth.uid || isSuperAdmin());
+      allow list: if (isSignedIn() && resource.data.resellerUid == request.auth.uid) || isSuperAdmin();
       allow create: if isValidId(commissionId)
         && isSuperAdmin()
         && isValidResellerCommission(incoming())
@@ -1040,6 +1102,60 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['supplierName', 'invoiceNo', 'date', 'items', 'totalAmount', 'updatedAt']);
       allow delete: if isOwner(uid) && isValidId(uid) && isValidId(billId);
+    }
+
+    function isValidDailyPnl(data, dateKey) {
+      return data.keys().hasAll([
+          'dateKey',
+          'salesRevenue',
+          'salesCost',
+          'salesProfit',
+          'billCount',
+          'cashTotal',
+          'upiTotal',
+          'cardTotal',
+          'wholesaleTotal',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'dateKey',
+          'salesRevenue',
+          'salesCost',
+          'salesProfit',
+          'billCount',
+          'cashTotal',
+          'upiTotal',
+          'cardTotal',
+          'wholesaleTotal',
+          'updatedAt'
+        ])
+        && data.dateKey is string && data.dateKey == dateKey
+        && (data.salesRevenue is int || data.salesRevenue is float) && data.salesRevenue >= 0
+        && (data.salesCost is int || data.salesCost is float) && data.salesCost >= 0
+        && (data.salesProfit is int || data.salesProfit is float)
+        && (data.billCount is int || data.billCount is float) && data.billCount >= 0
+        && (data.cashTotal is int || data.cashTotal is float) && data.cashTotal >= 0
+        && (data.upiTotal is int || data.upiTotal is float) && data.upiTotal >= 0
+        && (data.cardTotal is int || data.cardTotal is float) && data.cardTotal >= 0
+        && (data.wholesaleTotal is int || data.wholesaleTotal is float)
+        && data.updatedAt is timestamp;
+    }
+
+    match /retailers/{uid}/daily_pnl/{dateKey} {
+      allow get: if isOwner(uid) && isValidId(uid) && dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+      allow list: if isOwner(uid);
+      allow create: if isOwner(uid)
+        && isValidId(uid)
+        && dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && isValidDailyPnl(incoming(), dateKey)
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(uid)
+        && isValidId(uid)
+        && dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && isValidDailyPnl(incoming(), dateKey)
+        && incoming().dateKey == existing().dateKey
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
     }
 
     // 4. Manufacturer saved pincode clusters (private to owning active manufacturer)
@@ -1152,7 +1268,7 @@ service cloud.firestore {
 
     match /market_sales_daily/{docId} {
       allow get: if isValidId(docId)
-        && (isSuperAdmin() || (isSignedIn() && (resource == null || existing().retailerUid == request.auth.uid)));
+        && ((isSignedIn() && (resource == null || existing().retailerUid == request.auth.uid)) || isSuperAdmin());
       allow list: if isSuperAdmin();
       allow create: if isSignedIn()
         && isValidId(docId)

@@ -16,6 +16,10 @@ type ManufacturerAiServiceModule = typeof import('./server/manufacturerAiService
 type ManufacturerMemoryServiceModule = typeof import('./server/manufacturerMemoryService.ts');
 type PincodeServiceModule = typeof import('./server/pincodeService.ts');
 type MediaProxyServiceModule = typeof import('./server/mediaProxyService.ts');
+type ProfileProvisionServiceModule = typeof import('./server/profileProvisionService.ts');
+type PublicCatalogServiceModule = typeof import('./server/publicCatalogService.ts');
+type PublicAiServiceModule = typeof import('./server/publicAiService.ts');
+type CatalogBundleServiceModule = typeof import('./server/catalogBundleService.ts');
 
 let authGuardPromise: Promise<AuthGuardModule> | null = null;
 const getAuthGuard = () => (authGuardPromise ??= import('./server/authGuard.ts'));
@@ -38,6 +42,21 @@ const getPincodeService = () => (pincodePromise ??= import('./server/pincodeServ
 
 let mediaProxyPromise: Promise<MediaProxyServiceModule> | null = null;
 const getMediaProxyService = () => (mediaProxyPromise ??= import('./server/mediaProxyService.ts'));
+
+let profileProvisionPromise: Promise<ProfileProvisionServiceModule> | null = null;
+const getProfileProvisionService = () =>
+  (profileProvisionPromise ??= import('./server/profileProvisionService.ts'));
+
+let publicCatalogPromise: Promise<PublicCatalogServiceModule> | null = null;
+const getPublicCatalogService = () =>
+  (publicCatalogPromise ??= import('./server/publicCatalogService.ts'));
+
+let publicAiPromise: Promise<PublicAiServiceModule> | null = null;
+const getPublicAiService = () => (publicAiPromise ??= import('./server/publicAiService.ts'));
+
+let catalogBundlePromise: Promise<CatalogBundleServiceModule> | null = null;
+const getCatalogBundleService = () =>
+  (catalogBundlePromise ??= import('./server/catalogBundleService.ts'));
 
 const requireSuperAdminLazy = (req: Request, res: Response, next: NextFunction) => {
   void getAuthGuard()
@@ -64,36 +83,107 @@ function startServer() {
 
   // Lightweight Cloud Run readiness / liveness endpoints (zero heavy imports)
   app.get(['/health', '/healthz'], (_req: Request, res: Response) => {
-    res.status(200).json({ ok: true, status: 'ok', port: PORT });
+    const rawKey = (process.env.DATABLUE_API_KEY || '').trim();
+    const datablueConfigured = Boolean(rawKey && rawKey !== 'your_datablue_api_key_here');
+    res.status(200).json({ ok: true, status: 'ok', port: PORT, datablueConfigured });
   });
 
-  app.post('/api/admin/blinkit/search', requireSuperAdminLazy, async (req: Request, res: Response) => {
-    const { BlinkitServiceError, searchBlinkitProducts } = await getBlinkitService();
+  // Verified server-side user profile provisioning fallback (never overwrites existing profiles)
+  app.post('/api/auth/ensure-profile', async (req: Request, res: Response) => {
+    let decoded;
     try {
-      const data = await searchBlinkitProducts(req.body ?? {});
-      res.json(data);
+      const { verifyBearerIdToken } = await getAuthGuard();
+      decoded = await verifyBearerIdToken(req);
     } catch (error) {
-      if (error instanceof BlinkitServiceError) {
-        res.status(error.status).json({ error: error.message });
-        return;
-      }
-      const message = error instanceof Error ? error.message : 'Blinkit search failed.';
+      const message = error instanceof Error ? error.message : 'Authentication failed.';
+      res.status(401).json({ error: `Unauthorized: ${message}` });
+      return;
+    }
+
+    try {
+      const { ensureUserProfileServer } = await getProfileProvisionService();
+      const result = await ensureUserProfileServer(decoded, req.body ?? {});
+      res.status(200).json(result);
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Unable to provision user profile on server.';
       res.status(500).json({ error: message });
     }
   });
 
-  app.post('/api/admin/blinkit/enrich', requireSuperAdminLazy, async (req: Request, res: Response) => {
-    const { BlinkitServiceError, enrichBlinkitItems } = await getBlinkitService();
+  // Versioned cached global catalog bundle for retailers (zero Firestore reads per cache hit)
+  app.get('/api/catalog/global-bundle', requireSignedInLazy, async (req: Request, res: Response) => {
     try {
-      const data = await enrichBlinkitItems(req.body ?? {});
-      res.json(data);
-    } catch (error) {
-      if (error instanceof BlinkitServiceError) {
-        res.status(error.status).json({ error: error.message });
-        return;
+      const { CatalogBundleError, getGlobalCatalogBundle } = await getCatalogBundleService();
+      try {
+        const requestedVersion = typeof req.query.v === 'string' ? req.query.v : undefined;
+        const bundle = await getGlobalCatalogBundle(requestedVersion);
+        const ifNoneMatch = typeof req.headers['if-none-match'] === 'string'
+          ? req.headers['if-none-match'].trim()
+          : '';
+
+        res.setHeader('ETag', bundle.etag);
+        res.setHeader('Cache-Control', 'private, max-age=300');
+
+        if (ifNoneMatch && (ifNoneMatch === bundle.etag || ifNoneMatch === `W/${bundle.etag}`)) {
+          res.status(304).end();
+          return;
+        }
+
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.status(200).send(bundle.jsonPayload);
+      } catch (error) {
+        if (error instanceof CatalogBundleError) {
+          res.status(error.status).json({ error: error.message });
+          return;
+        }
+        const message = error instanceof Error ? error.message : 'Failed to load catalog bundle.';
+        res.status(500).json({ error: message });
       }
-      const message = error instanceof Error ? error.message : 'Blinkit enrichment failed.';
-      res.status(500).json({ error: message });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Catalog bundle service failed to initialize.';
+      res.status(503).json({ error: message });
+    }
+  });
+
+  app.post('/api/admin/blinkit/search', requireSuperAdminLazy, async (req: Request, res: Response) => {
+    try {
+      const { BlinkitServiceError, searchBlinkitProducts } = await getBlinkitService();
+      try {
+        const data = await searchBlinkitProducts(req.body ?? {});
+        res.json(data);
+      } catch (error) {
+        if (error instanceof BlinkitServiceError) {
+          res.status(error.status).json({ error: error.message });
+          return;
+        }
+        const message = error instanceof Error ? error.message : 'Blinkit search failed.';
+        res.status(500).json({ error: message });
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Blinkit service failed to initialize.';
+      res.status(503).json({ error: message });
+    }
+  });
+
+  app.post('/api/admin/blinkit/enrich', requireSuperAdminLazy, async (req: Request, res: Response) => {
+    try {
+      const { BlinkitServiceError, enrichBlinkitItems } = await getBlinkitService();
+      try {
+        const data = await enrichBlinkitItems(req.body ?? {});
+        res.json(data);
+      } catch (error) {
+        if (error instanceof BlinkitServiceError) {
+          res.status(error.status).json({ error: error.message });
+          return;
+        }
+        const message = error instanceof Error ? error.message : 'Blinkit enrichment failed.';
+        res.status(500).json({ error: message });
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Blinkit service failed to initialize.';
+      res.status(503).json({ error: message });
     }
   });
 
@@ -101,17 +191,22 @@ function startServer() {
     '/api/admin/blinkit/ocr-barcode',
     requireSuperAdminLazy,
     async (req: Request, res: Response) => {
-      const { BlinkitServiceError, runOnDemandBarcodeOcr } = await getBlinkitService();
       try {
-        const data = await runOnDemandBarcodeOcr(req.body ?? {});
-        res.json(data);
-      } catch (error) {
-        if (error instanceof BlinkitServiceError) {
-          res.status(error.status).json({ error: error.message });
-          return;
+        const { BlinkitServiceError, runOnDemandBarcodeOcr } = await getBlinkitService();
+        try {
+          const data = await runOnDemandBarcodeOcr(req.body ?? {});
+          res.json(data);
+        } catch (error) {
+          if (error instanceof BlinkitServiceError) {
+            res.status(error.status).json({ error: error.message });
+            return;
+          }
+          const message = error instanceof Error ? error.message : 'Barcode OCR extraction failed.';
+          res.status(500).json({ error: message });
         }
-        const message = error instanceof Error ? error.message : 'Barcode OCR extraction failed.';
-        res.status(500).json({ error: message });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Blinkit service failed to initialize.';
+        res.status(503).json({ error: message });
       }
     },
   );
@@ -558,6 +653,63 @@ function startServer() {
   app.get('/api/media/product-image/:barcode', handleProductImageProxy);
   app.get('/api/media/product-image/:barcode/:index', handleProductImageProxy);
 
+  // Public, non-sales Global Catalog summary (cached 5 min, rate-limited per IP)
+  app.get('/api/public/catalog-summary', async (req: Request, res: Response) => {
+    try {
+      const { checkPublicRateLimit, extractClientIp, getPublicCatalogSummary, PublicServiceError } =
+        await getPublicCatalogService();
+      const clientIp = extractClientIp(req.headers, req.socket.remoteAddress);
+      if (!checkPublicRateLimit(`cat:${clientIp}`, 60)) {
+        res.status(429).json({ error: 'Too many catalog requests. Please wait a minute and retry.' });
+        return;
+      }
+      try {
+        const summary = await getPublicCatalogSummary();
+        res.setHeader('Cache-Control', 'public, max-age=120');
+        res.status(200).json(summary);
+      } catch (error) {
+        if (error instanceof PublicServiceError) {
+          res.status(error.status).json({ error: error.message });
+          return;
+        }
+        const message = error instanceof Error ? error.message : 'Unable to load public catalog summary.';
+        res.status(500).json({ error: message });
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Public catalog service unavailable.';
+      res.status(503).json({ error: message });
+    }
+  });
+
+  // Universal Public AI Assistant (open to all visitors, zero sales/stock access, 15 req/min/IP)
+  app.post('/api/public/ai-assistant', async (req: Request, res: Response) => {
+    try {
+      const [{ checkPublicRateLimit, extractClientIp, PublicServiceError }, { runPublicAiAssistant }] =
+        await Promise.all([getPublicCatalogService(), getPublicAiService()]);
+      const clientIp = extractClientIp(req.headers, req.socket.remoteAddress);
+      if (!checkPublicRateLimit(`ai:${clientIp}`, 15)) {
+        res.status(429).json({
+          error: 'Rate limit reached (15 questions per minute). Please wait a few seconds and try again.',
+        });
+        return;
+      }
+      try {
+        const result = await runPublicAiAssistant(req.body ?? {});
+        res.status(200).json(result);
+      } catch (error) {
+        if (error instanceof PublicServiceError) {
+          res.status(error.status).json({ error: error.message });
+          return;
+        }
+        const message = error instanceof Error ? error.message : 'Public AI assistant failed.';
+        res.status(500).json({ error: message });
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Public AI assistant unavailable.';
+      res.status(503).json({ error: message });
+    }
+  });
+
   const isProd = process.env.NODE_ENV === 'production';
 
   if (isProd) {
@@ -627,6 +779,11 @@ function startServer() {
   // Bind immediately to 0.0.0.0:${PORT} without waiting for Vite or heavy modules
   httpServer.listen(PORT, HOST, () => {
     console.log(`QuickBill server listening on http://${HOST}:${PORT}`);
+    setTimeout(() => {
+      void getPublicCatalogService()
+        .then((m) => m.prewarmPublicCatalogCache())
+        .catch(() => {});
+    }, 1500);
   });
 }
 

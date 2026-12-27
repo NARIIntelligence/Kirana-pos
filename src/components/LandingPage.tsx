@@ -20,6 +20,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { useLandingConfig } from '../hooks/useLandingConfig';
+import { usePublicCatalogSummary } from '../hooks/usePublicCatalogSummary';
 import { useSubscriptionConfig } from '../hooks/useSubscriptionConfig';
 import { submitManufacturerInquiry } from '../lib/firestoreOps';
 import { LandingPageConfig, ManufacturerInquiryInput, SubscriptionConfig } from '../types/models';
@@ -28,6 +29,10 @@ import { formatINR } from '../utils/format';
 import { formatWhatsappDigits, mergeLandingConfig } from '../utils/landingDefaults';
 import { validateManufacturerInquiry } from '../utils/profile';
 import { computeYearlyPrice, getYouTubeEmbedUrl } from '../utils/subscription';
+import { ManufacturerScreenGlimpse } from './ManufacturerScreenGlimpse';
+import { PublicFmcgHousesSection } from './PublicFmcgHousesSection';
+import { PublicLandingAiChat } from './PublicLandingAiChat';
+import { PublicSystemFlowSection } from './PublicSystemFlowSection';
 import { PWAInstallButton } from './PWAInstallButton';
 import { YouTubeEmbedCard } from './YouTubeEmbedCard';
 
@@ -77,6 +82,7 @@ export function LandingPage({
 }: LandingPageProps) {
   const { config: liveConfig } = useLandingConfig();
   const { config: liveSubConfig } = useSubscriptionConfig();
+  const { summary: catalogSummary, loading: loadingCatalogSummary } = usePublicCatalogSummary();
   const config = previewConfig ? mergeLandingConfig(previewConfig) : liveConfig;
   const subConfig = previewSubConfig ?? liveSubConfig;
   const yearlyPrice = computeYearlyPrice(subConfig.monthlyPrice, subConfig.yearlyDiscountPercent);
@@ -87,6 +93,7 @@ export function LandingPage({
   const [submitting, setSubmitting] = useState(false);
   const [submittedBrand, setSubmittedBrand] = useState('');
   const [templateNotice, setTemplateNotice] = useState(false);
+  const [aiPromptRequest, setAiPromptRequest] = useState<{ id: number; text: string } | null>(null);
 
   const whatsappDigits = formatWhatsappDigits(config.brand.supportWhatsapp);
   const showAnnouncement = Boolean(config.announcement.enabled && config.announcement.text.trim());
@@ -336,6 +343,53 @@ export function LandingPage({
             </div>
           </div>
         </section>
+
+        {/* 2b. India's Leading FMCG Houses — Live Global Catalog Showcase */}
+        <PublicFmcgHousesSection
+          summary={catalogSummary}
+          loading={loadingCatalogSummary}
+          onAskAi={(question) => setAiPromptRequest({ id: Date.now(), text: question })}
+          onOpenManufacturerOnboard={() => {
+            if (isPreview) return;
+            if (onOpenManufacturerLanding) onOpenManufacturerLanding(true);
+            else scrollToSection('manufacturers');
+          }}
+        />
+
+        {/* 2c. Clear Visual 4-Stage "How the QuickBill System Works" Architecture Flow */}
+        <PublicSystemFlowSection />
+
+        {/* 2d. Interactive Manufacturer Intelligence Universe Glimpse */}
+        <ManufacturerScreenGlimpse
+          summary={catalogSummary}
+          onRequestAccess={() => {
+            if (isPreview) return;
+            if (onOpenManufacturerLanding) onOpenManufacturerLanding(true);
+            else scrollToSection('manufacturers');
+          }}
+        />
+
+        {/* 2e. Embedded Universal Public AI Assistant Bar */}
+        <PublicLandingAiChat
+          isPreview={isPreview}
+          externalPrompt={aiPromptRequest}
+          onConsumeExternalPrompt={() => setAiPromptRequest(null)}
+          handlers={{
+            onRetailerSignup: () => handleOpenAuth('signup'),
+            onManufacturerOnboard: () => {
+              if (onOpenManufacturerLanding) onOpenManufacturerLanding(true);
+              else scrollToSection('manufacturers');
+            },
+            onManufacturerLanding: () => {
+              if (onOpenManufacturerLanding) onOpenManufacturerLanding(false);
+              else scrollToSection('manufacturers');
+            },
+            onPartnerProgram: () => {
+              if (onOpenPartnerProgram) onOpenPartnerProgram();
+              else if (onOpenPartnerAuth) onOpenPartnerAuth('signup');
+            },
+          }}
+        />
 
         {/* 3. For Retailers — Totally Free for Lifetime */}
         {config.retailers.visible && (

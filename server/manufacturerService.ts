@@ -1,6 +1,8 @@
 import { FieldValue, getFirestore, type Firestore, type QueryDocumentSnapshot } from 'firebase-admin/firestore';
 import { getAdminApp, getFirebaseAppletConfig, type AuthenticatedManufacturer } from './authGuard.ts';
-import { sharedProductImageCache, TtlCache } from './ttlCache.ts';
+import { invalidateGlobalCatalogBundleCache } from './catalogBundleService.ts';
+import { KeyedTtlCache, sharedProductImageCache, TtlCache } from './ttlCache.ts';
+import { stableFilterCacheKey } from '../src/utils/aiIntent.ts';
 import { stripDiacritics } from '../src/utils/companyExtractor.ts';
 import { resolveRetailerState, normalizePincode, parsePincodeList } from '../src/utils/indianGeo.ts';
 import {
@@ -226,6 +228,7 @@ async function bumpServerCatalogMeta(
   email: string,
 ): Promise<void> {
   try {
+    invalidateGlobalCatalogBundleCache();
     await db
       .collection('site_config')
       .doc('catalog_meta')
@@ -940,12 +943,20 @@ export async function loadEnrichedMarketSalesRecords(
   return { records, sourceNote, globalMap };
 }
 
+const MANUFACTURER_QUERY_CACHE_TTL_MS = 45 * 1000;
+const manufacturerQueryCache = new KeyedTtlCache<unknown>(MANUFACTURER_QUERY_CACHE_TTL_MS, 150);
+
 export async function queryManufacturerIntelligence(
   manufacturer: AuthenticatedManufacturer,
   rawFilters: Record<string, unknown>,
 ): Promise<MarketIntelligenceResponse> {
   const filters = sanitizeFilters(rawFilters);
   const forceRefresh = Boolean(rawFilters.forceRefresh);
+  const cacheKey = stableFilterCacheKey(manufacturer.uid, 'intel', filters);
+  if (!forceRefresh) {
+    const cached = manufacturerQueryCache.get(cacheKey) as MarketIntelligenceResponse | undefined;
+    if (cached) return cached;
+  }
   const db = getAdminDb();
 
   try {
@@ -1022,13 +1033,15 @@ export async function queryManufacturerIntelligence(
       // Non-fatal: keep sales telemetry working even if stock rollup read fails
     }
 
-    return sanitizeResponseTimestamps({
+    const response = sanitizeResponseTimestamps({
       ...result,
       retailerBreakdown: result.retailerBreakdown.map((r) => ({
         ...r,
         lastSaleDate: safeTimestampToIso(r.lastSaleDate) || '',
       })),
     });
+    manufacturerQueryCache.set(cacheKey, response);
+    return response;
   } catch (err) {
     if (isPermissionDeniedError(err)) {
       throw new ManufacturerServiceError(
@@ -1516,6 +1529,11 @@ export async function queryManufacturerStockIntelligence(
   const db = getAdminDb();
   const scopeProfile = toScopeProfile(manufacturer);
   const forceRefresh = Boolean(rawBody.forceRefresh);
+  const cacheKey = stableFilterCacheKey(manufacturer.uid, 'stock', rawBody);
+  if (!forceRefresh) {
+    const cached = manufacturerQueryCache.get(cacheKey) as StockIntelligenceResponse | undefined;
+    if (cached) return cached;
+  }
 
   try {
     const [{ records, source, globalMap }, { records: salesRecords }, filterSets] = await Promise.all([
@@ -1580,7 +1598,7 @@ export async function queryManufacturerStockIntelligence(
       storeSkuUnitsSold.set(key, (storeSkuUnitsSold.get(key) || 0) + Math.max(0, sr.unitsSold));
     }
 
-    return sanitizeResponseTimestamps(
+    const response = sanitizeResponseTimestamps(
       computeStockIntelligence({
         records: scopedStock,
         storeSkuUnitsSold,
@@ -1589,6 +1607,8 @@ export async function queryManufacturerStockIntelligence(
         source,
       }),
     );
+    manufacturerQueryCache.set(cacheKey, response);
+    return response;
   } catch (err) {
     if (isPermissionDeniedError(err)) {
       throw new ManufacturerServiceError(
@@ -1614,6 +1634,11 @@ export async function queryPeerCompanyInsights(
   const db = getAdminDb();
   const scopeProfile = toScopeProfile(manufacturer);
   const forceRefresh = Boolean(rawBody.forceRefresh);
+  const cacheKey = stableFilterCacheKey(manufacturer.uid, 'peer', rawBody);
+  if (!forceRefresh) {
+    const cached = manufacturerQueryCache.get(cacheKey) as PeerInsightsResponse | undefined;
+    if (cached) return cached;
+  }
 
   try {
     const [{ records: stockRecords, globalMap }, { records: salesRecords }, filterSets] =
@@ -1760,7 +1785,9 @@ export async function queryPeerCompanyInsights(
       throw new ManufacturerServiceError(500, 'Privacy firewall blocked unexpected fields in peer response.');
     }
 
-    return sanitizeResponseTimestamps(response);
+    const safeResponse = sanitizeResponseTimestamps(response);
+    manufacturerQueryCache.set(cacheKey, safeResponse);
+    return safeResponse;
   } catch (err) {
     if (err instanceof ManufacturerServiceError) throw err;
     if (isPermissionDeniedError(err)) {
@@ -1788,6 +1815,11 @@ export async function queryManufacturerPricingIntelligence(
   const scopeProfile = toScopeProfile(manufacturer);
   const filters = sanitizeFilters(rawBody);
   const forceRefresh = Boolean(rawBody.forceRefresh);
+  const cacheKey = stableFilterCacheKey(manufacturer.uid, 'pricing', rawBody);
+  if (!forceRefresh) {
+    const cached = manufacturerQueryCache.get(cacheKey) as PricingComplianceResponse | undefined;
+    if (cached) return cached;
+  }
 
   try {
     const [
@@ -2032,7 +2064,9 @@ export async function queryManufacturerPricingIntelligence(
       matchedKeyword: acc.matchedKeyword,
     }));
 
-    return sanitizeResponseTimestamps(computePricingCompliance(observations, statusFilter));
+    const response = sanitizeResponseTimestamps(computePricingCompliance(observations, statusFilter));
+    manufacturerQueryCache.set(cacheKey, response);
+    return response;
   } catch (err) {
     if (err instanceof ManufacturerServiceError) throw err;
     if (isPermissionDeniedError(err)) {

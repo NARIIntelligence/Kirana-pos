@@ -348,6 +348,19 @@ export interface WholesaleBill {
   updatedAtMs: number;
 }
 
+export interface DailyPnlDoc {
+  dateKey: string;
+  salesRevenue: number;
+  salesCost: number;
+  salesProfit: number;
+  billCount: number;
+  cashTotal: number;
+  upiTotal: number;
+  cardTotal: number;
+  wholesaleTotal: number;
+  updatedAtMs: number;
+}
+
 export interface ExcelCatalogRow {
   barcode: string;
   name: string;

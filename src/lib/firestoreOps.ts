@@ -2,16 +2,24 @@ import {
   collection,
   deleteDoc,
   doc,
+  documentId,
   getDoc,
+  getDocFromServer,
+  getDocs,
   increment,
+  limit,
+  orderBy,
+  query,
   serverTimestamp,
   setDoc,
   Timestamp,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import {
   CustomProduct,
+  DailyPnlDoc,
   ExcelCatalogRow,
   FIELD_LIMITS,
   GlobalProduct,
@@ -51,9 +59,14 @@ import {
   sanitizeImageList,
 } from '../utils/blinkitNormalizer';
 import { computeSalesTotals, computeWholesaleStockDeltas, computeWholesaleTotal } from '../utils/billing';
-import { clampText, round2 } from '../utils/format';
+import { clampText, round2, todayISO } from '../utils/format';
 import { GlobalProductInput, sanitizeBarcode } from '../utils/inventory';
 import { extractCompanyName } from '../utils/companyExtractor';
+import {
+  type CommittedTelemetryKeys,
+  TELEMETRY_FLUSH_SKU_THRESHOLD,
+  telemetryFlushQueue,
+} from '../utils/telemetryFlushQueue';
 import { normalizePincode, parsePincodeList, resolveRetailerState } from '../utils/indianGeo';
 import { normalizeBrandList, normalizeKeywordList } from '../utils/manufacturerScope';
 import { clampUtf8, DEFAULT_LANDING_CONFIG, validateLandingConfig } from '../utils/landingDefaults';
@@ -62,7 +75,11 @@ import {
   validateManufacturerCmsConfig,
 } from '../utils/manufacturerCmsDefaults';
 import { sanitizeProductAttributes } from '../utils/productSanitizer';
-import { validateManufacturerInquiry, validateRetailerProfile } from '../utils/profile';
+import {
+  buildNewUserProfileFields,
+  validateManufacturerInquiry,
+  validateRetailerProfile,
+} from '../utils/profile';
 import {
   DEFAULT_RESELLER_CMS_CONFIG,
   validateResellerCmsConfig,
@@ -77,7 +94,7 @@ import {
   normalizeReferralCode,
   validateSubscriptionConfig,
 } from '../utils/subscription';
-import { db } from './firebase';
+import { auth, db } from './firebase';
 import { handleFirestoreError, OperationType } from './firestoreErrors';
 import { safeTimestampToMillis } from '../utils/timestamp';
 
@@ -181,6 +198,20 @@ export function mapUserProfileData(uid: string, d: Record<string, unknown>): Use
   };
 }
 
+function isOfflineFirestoreError(error: unknown): boolean {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code)
+      : '';
+  const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+  return (
+    code === 'unavailable' ||
+    code === 'failed-precondition' ||
+    msg.includes('client is offline') ||
+    msg.includes('could not reach cloud firestore')
+  );
+}
+
 export async function fetchUserProfile(uid: string): Promise<UserProfile | null> {
   const path = `users/${uid}`;
   try {
@@ -188,6 +219,109 @@ export async function fetchUserProfile(uid: string): Promise<UserProfile | null>
     if (!snap.exists()) return null;
     return mapUserProfileData(uid, snap.data() as Record<string, unknown>);
   } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+function isPermissionDeniedFirestoreError(error: unknown): boolean {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code)
+      : '';
+  const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+  return code === 'permission-denied' || msg.includes('missing or insufficient permissions');
+}
+
+/**
+ * Retries a Firestore operation once after force-refreshing the active Firebase Auth ID token.
+ * Prevents transient PERMISSION_DENIED errors right after switching Google accounts (for example,
+ * signing out of Super Admin and signing into a new Google user while Firestore's multi-tab
+ * credential stream finishes switching tokens).
+ */
+async function runWithFreshAuthRetry<T>(uid: string, op: () => Promise<T>): Promise<T> {
+  const delays = [400, 900];
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= delays.length; attempt++) {
+    try {
+      return await op();
+    } catch (error) {
+      lastError = error;
+      if (
+        attempt === delays.length ||
+        !isPermissionDeniedFirestoreError(error) ||
+        auth.currentUser?.uid !== uid
+      ) {
+        throw error;
+      }
+      try {
+        await auth.currentUser.getIdToken(true);
+      } catch {
+        // Fall through to retry with current token
+      }
+      await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+    }
+  }
+  throw lastError;
+}
+
+/**
+ * Verified server-side fallback for new-user profile creation (`POST /api/auth/ensure-profile`).
+ * Uses the caller's Firebase ID token; the server never overwrites an existing user document and
+ * strictly enforces default role privileges.
+ */
+async function ensureUserProfileViaServer(
+  uid: string,
+  body: Record<string, unknown>,
+): Promise<UserProfile | null> {
+  const currentUser = auth.currentUser;
+  if (!currentUser || currentUser.uid !== uid) return null;
+  try {
+    const token = await currentUser.getIdToken(true).catch(() => currentUser.getIdToken());
+    if (!token) return null;
+    const res = await fetch('/api/auth/ensure-profile', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(body),
+    });
+    const rawText = await res.text();
+    let parsed: { profile?: UserProfile; error?: string } | null = null;
+    try {
+      parsed = rawText ? (JSON.parse(rawText) as { profile?: UserProfile; error?: string }) : null;
+    } catch {
+      parsed = null;
+    }
+    if (res.ok && parsed?.profile && parsed.profile.uid === uid) {
+      return parsed.profile;
+    }
+    console.warn(
+      'Server profile provisioning fallback returned non-OK:',
+      res.status,
+      parsed?.error || rawText.slice(0, 160),
+    );
+    return null;
+  } catch (err) {
+    console.warn('Server profile provisioning fallback request failed:', err);
+    return null;
+  }
+}
+
+/**
+ * Authoritative server lookup for `users/{uid}` so persistent local cache misses
+ * never trigger a conflicting `setDoc` (evaluated as `update`) against an existing user doc.
+ */
+async function fetchUserProfileAuthoritative(uid: string): Promise<UserProfile | null> {
+  const path = `users/${uid}`;
+  try {
+    const snap = await runWithFreshAuthRetry(uid, () => getDocFromServer(doc(db, 'users', uid)));
+    if (!snap.exists()) return null;
+    return mapUserProfileData(uid, snap.data() as Record<string, unknown>);
+  } catch (error) {
+    if (isOfflineFirestoreError(error)) {
+      return fetchUserProfile(uid);
+    }
     handleFirestoreError(error, OperationType.GET, path);
   }
 }
@@ -225,16 +359,33 @@ export interface EnsureUserProfileOptions {
 
 const inFlightEnsureByUid = new Map<string, Promise<UserProfile>>();
 
-async function reserveUniqueReferralCode(fullName: string, uid: string): Promise<string> {
+async function referralCodeExistsAuthoritative(code: string): Promise<boolean> {
+  try {
+    const snap = await getDocFromServer(doc(db, 'referral_codes', code));
+    return snap.exists();
+  } catch (error) {
+    if (isOfflineFirestoreError(error)) {
+      const snap = await getDoc(doc(db, 'referral_codes', code));
+      return snap.exists();
+    }
+    throw error;
+  }
+}
+
+async function reserveUniqueReferralCode(
+  fullName: string,
+  uid: string,
+  forceRandom = false,
+): Promise<string> {
   let referralCode = '';
   for (let attempt = 0; attempt < 6; attempt++) {
     const suffix =
-      attempt === 0
+      attempt === 0 && !forceRandom
         ? uid.slice(-4)
         : `${uid.slice(-2)}${Math.random().toString(36).slice(2, 5)}`;
     const candidate = generateReferralCode(fullName, suffix);
-    const refSnap = await getDoc(doc(db, 'referral_codes', candidate));
-    if (!refSnap.exists()) {
+    const exists = await referralCodeExistsAuthoritative(candidate);
+    if (!exists) {
       referralCode = candidate;
       break;
     }
@@ -255,7 +406,7 @@ async function ensureUserProfileInternal(
   isGoogleVerifiedAdmin = false,
   options?: EnsureUserProfileOptions,
 ): Promise<UserProfile> {
-  const existing = await fetchUserProfile(uid);
+  const existing = await fetchUserProfileAuthoritative(uid);
   if (existing) return existing;
 
   const normalizedEmail = clampText(email, 254);
@@ -275,152 +426,217 @@ async function ensureUserProfileInternal(
 
   if (role === 'manufacturer') {
     const mfg = options?.manufacturerInput;
-    const requestedCompany = clampText(
-      mfg?.companyName || requestedShopName || 'Manufacturer Account',
-      FIELD_LIMITS.SHOP_NAME_MAX,
-    );
-    const contactPerson = clampText(mfg?.contactPerson || '', FIELD_LIMITS.OWNER_NAME_MAX);
-    const contactPhone = clampText(mfg?.contactPhone || '', FIELD_LIMITS.PHONE_MAX);
-    const payload: Record<string, unknown> = {
+    const baseFields = buildNewUserProfileFields({
       email: normalizedEmail,
       role: 'manufacturer',
-      shopName: requestedCompany || 'Manufacturer Account',
-      assignedCompanyName: '',
-      assignedBrands: [],
-      approvedKeywords: [],
-      excludedKeywords: [],
-      manufacturerStatus: 'pending_approval',
-      contactPerson,
-      contactPhone,
+      requestedShopName,
+      manufacturerCompanyName: mfg?.companyName,
+      manufacturerContactPerson: mfg?.contactPerson,
+      manufacturerContactPhone: mfg?.contactPhone,
+    });
+    const payload: Record<string, unknown> = {
+      ...baseFields,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
     try {
-      await setDoc(doc(db, 'users', uid), payload);
+      await runWithFreshAuthRetry(uid, () => setDoc(doc(db, 'users', uid), payload));
       const now = Date.now();
       return {
         uid,
-        email: normalizedEmail,
+        email: String(baseFields.email),
         role: 'manufacturer',
-        shopName: requestedCompany || 'Manufacturer Account',
+        shopName: String(baseFields.shopName),
         assignedCompanyName: '',
         assignedBrands: [],
+        approvedKeywords: [],
+        excludedKeywords: [],
         manufacturerStatus: 'pending_approval',
-        contactPerson,
-        contactPhone,
+        contactPerson: String(baseFields.contactPerson ?? ''),
+        contactPhone: String(baseFields.contactPhone ?? ''),
         createdAtMs: now,
         updatedAtMs: now,
       };
     } catch (error) {
-      const racedExisting = await fetchUserProfile(uid).catch(() => null);
+      const racedExisting = await fetchUserProfileAuthoritative(uid).catch(() => null);
       if (racedExisting) return racedExisting;
-      handleFirestoreError(error, OperationType.CREATE, path);
+      if (isPermissionDeniedFirestoreError(error)) {
+        const serverProfile = await ensureUserProfileViaServer(uid, {
+          role: 'manufacturer',
+          requestedShopName,
+          manufacturerInput: mfg,
+        });
+        if (serverProfile) return serverProfile;
+      }
+      handleFirestoreError(error, OperationType.CREATE, path, {
+        attemptedRole: role,
+        payloadKeys: Object.keys(payload),
+        shopNameLen: String(baseFields.shopName ?? '').length,
+      });
     }
   }
 
   if (role === 'reseller') {
     const input = options?.resellerInput;
-    const fullName = clampText(
-      input?.fullName || requestedShopName || 'QuickBill Partner',
-      SUBSCRIPTION_LIMITS.FULL_NAME_MAX,
-    );
+    const fullName =
+      clampText(
+        input?.fullName || requestedShopName || 'QuickBill Partner',
+        SUBSCRIPTION_LIMITS.FULL_NAME_MAX,
+      ) || 'QuickBill Partner';
     const phone = clampText(input?.phone || '', FIELD_LIMITS.PHONE_MAX);
     const city = clampText(input?.city || '', FIELD_LIMITS.CITY_MAX);
     const upiId = clampText(input?.upiId || '', SUBSCRIPTION_LIMITS.UPI_ID_MAX);
-    if (!fullName) throw new Error('Full name is required.');
     if (upiId && !isValidUpiId(upiId)) {
       throw new Error('Enter a valid payout UPI ID (e.g., name@upi).');
     }
 
-    // Reserve a unique referral code atomically with the reseller profile.
-    const referralCode = await reserveUniqueReferralCode(fullName, uid);
+    let lastError: unknown = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      // Reserve a unique referral code atomically with the reseller profile.
+      const referralCode = await reserveUniqueReferralCode(fullName, uid, attempt > 0);
+      const baseFields = buildNewUserProfileFields({
+        email: normalizedEmail,
+        role: 'reseller',
+        requestedShopName,
+        resellerFullName: fullName,
+        resellerPhone: phone,
+        resellerCity: city,
+        resellerUpiId: upiId,
+        referralCode,
+      });
+      const payload: Record<string, unknown> = {
+        ...baseFields,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
 
-    const shopName = clampText(`Partner — ${fullName}`, FIELD_LIMITS.SHOP_NAME_MAX);
-    const payload: Record<string, unknown> = {
+      try {
+        await runWithFreshAuthRetry(uid, async () => {
+          const batch = writeBatch(db);
+          batch.set(doc(db, 'users', uid), payload);
+          batch.set(doc(db, 'referral_codes', referralCode), {
+            code: referralCode,
+            resellerUid: uid,
+            resellerName: fullName,
+            active: true,
+            createdAt: serverTimestamp(),
+          });
+          await batch.commit();
+        });
+        const now = Date.now();
+        return {
+          uid,
+          email: String(baseFields.email),
+          role: 'reseller',
+          shopName: String(baseFields.shopName),
+          fullName,
+          phone,
+          city,
+          upiId,
+          referralCode,
+          resellerStatus: 'active',
+          createdAtMs: now,
+          updatedAtMs: now,
+        };
+      } catch (error) {
+        lastError = error;
+        const racedExisting = await fetchUserProfileAuthoritative(uid).catch(() => null);
+        if (racedExisting) return racedExisting;
+        // If another reseller claimed the same referral code concurrently, retry with a fresh code.
+        const codeCollided = await referralCodeExistsAuthoritative(referralCode).catch(() => false);
+        if (codeCollided && attempt < 2) {
+          continue;
+        }
+        break;
+      }
+    }
+
+    // Fallback: create users/{uid} without referralCode so useAuth's ensureResellerReferralCode
+    // can attach the code afterward rather than blocking partner sign-in.
+    const fallbackFields = buildNewUserProfileFields({
       email: normalizedEmail,
       role: 'reseller',
-      shopName,
-      fullName,
-      phone,
-      city,
-      upiId,
-      referralCode,
-      resellerStatus: 'active',
+      requestedShopName,
+      resellerFullName: fullName,
+      resellerPhone: phone,
+      resellerCity: city,
+      resellerUpiId: upiId,
+    });
+    const fallbackPayload: Record<string, unknown> = {
+      ...fallbackFields,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
-
     try {
-      const batch = writeBatch(db);
-      batch.set(doc(db, 'users', uid), payload);
-      batch.set(doc(db, 'referral_codes', referralCode), {
-        code: referralCode,
-        resellerUid: uid,
-        resellerName: fullName,
-        active: true,
-        createdAt: serverTimestamp(),
-      });
-      await batch.commit();
+      await runWithFreshAuthRetry(uid, () => setDoc(doc(db, 'users', uid), fallbackPayload));
       const now = Date.now();
       return {
         uid,
-        email: normalizedEmail,
+        email: String(fallbackFields.email),
         role: 'reseller',
-        shopName,
+        shopName: String(fallbackFields.shopName),
         fullName,
         phone,
         city,
         upiId,
-        referralCode,
         resellerStatus: 'active',
         createdAtMs: now,
         updatedAtMs: now,
       };
-    } catch (error) {
-      const racedExisting = await fetchUserProfile(uid).catch(() => null);
+    } catch (fallbackError) {
+      const racedExisting = await fetchUserProfileAuthoritative(uid).catch(() => null);
       if (racedExisting) return racedExisting;
-      handleFirestoreError(error, OperationType.CREATE, path);
+      if (isPermissionDeniedFirestoreError(fallbackError ?? lastError)) {
+        const serverProfile = await ensureUserProfileViaServer(uid, {
+          role: 'reseller',
+          requestedShopName,
+          resellerInput: {
+            fullName,
+            phone,
+            city,
+            upiId,
+          },
+        });
+        if (serverProfile) return serverProfile;
+      }
+      handleFirestoreError(fallbackError ?? lastError, OperationType.CREATE, path, {
+        attemptedRole: role,
+        payloadKeys: Object.keys(fallbackPayload),
+        shopNameLen: String(fallbackFields.shopName ?? '').length,
+      });
     }
   }
 
-  const shopName = clampText(
-    options?.requestedShopName ||
-      requestedShopName ||
-      (isAdmin ? 'Catalog Administration' : 'My Retail Store'),
-    FIELD_LIMITS.SHOP_NAME_MAX,
-  );
-
-  const payload: Record<string, unknown> = {
+  const baseFields = buildNewUserProfileFields({
     email: normalizedEmail,
     role,
-    shopName,
+    requestedShopName: options?.requestedShopName || requestedShopName,
+    referredByResellerUid: options?.referredByResellerUid,
+    referredByCode: options?.referredByCode,
+  });
+
+  const payload: Record<string, unknown> = {
+    ...baseFields,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
 
-  if (role === 'retailer') {
-    payload.subscriptionStatus = 'inactive';
-    if (options?.referredByResellerUid && options?.referredByCode) {
-      payload.referredByResellerUid = clampText(options.referredByResellerUid, 128);
-      payload.referredByCode = normalizeReferralCode(options.referredByCode);
-    }
-  }
-
   try {
-    await setDoc(doc(db, 'users', uid), payload);
+    await runWithFreshAuthRetry(uid, () => setDoc(doc(db, 'users', uid), payload));
     const now = Date.now();
     return {
       uid,
-      email: normalizedEmail,
+      email: String(baseFields.email),
       role,
-      shopName,
+      shopName: String(baseFields.shopName),
       ...(role === 'retailer'
         ? {
             subscriptionStatus: 'inactive' as SubscriptionStatus,
-            ...(options?.referredByResellerUid && options?.referredByCode
+            ...(typeof baseFields.referredByResellerUid === 'string' &&
+            typeof baseFields.referredByCode === 'string'
               ? {
-                  referredByResellerUid: clampText(options.referredByResellerUid, 128),
-                  referredByCode: normalizeReferralCode(options.referredByCode),
+                  referredByResellerUid: baseFields.referredByResellerUid,
+                  referredByCode: baseFields.referredByCode,
                 }
               : {}),
           }
@@ -429,9 +645,21 @@ async function ensureUserProfileInternal(
       updatedAtMs: now,
     };
   } catch (error) {
-    const racedExisting = await fetchUserProfile(uid).catch(() => null);
+    const racedExisting = await fetchUserProfileAuthoritative(uid).catch(() => null);
     if (racedExisting) return racedExisting;
-    handleFirestoreError(error, OperationType.CREATE, path);
+    if (isPermissionDeniedFirestoreError(error)) {
+      const serverProfile = await ensureUserProfileViaServer(uid, {
+        role,
+        requestedShopName: options?.requestedShopName || requestedShopName,
+        referredByCode: options?.referredByCode,
+      });
+      if (serverProfile) return serverProfile;
+    }
+    handleFirestoreError(error, OperationType.CREATE, path, {
+      attemptedRole: role,
+      payloadKeys: Object.keys(payload),
+      shopNameLen: String(baseFields.shopName ?? '').length,
+    });
   }
 }
 
@@ -971,6 +1199,7 @@ export async function saveRetailerOverride(
     } else {
       await setDoc(doc(db, 'retailers', uid, 'overrides', barcode), overridePayload);
     }
+    telemetryFlushQueue.clearQueuedStockBarcodes(uid, [barcode]);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -997,6 +1226,7 @@ export async function upsertCustomProduct(
       unit: clampText(product.unit || 'pcs', FIELD_LIMITS.UNIT_MAX) || 'pcs',
       updatedAt: serverTimestamp(),
     });
+    telemetryFlushQueue.clearQueuedStockBarcodes(uid, [barcode]);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -1007,13 +1237,14 @@ export async function deleteCustomProduct(uid: string, barcode: string): Promise
   const path = `retailers/${uid}/custom_products/${clean}`;
   try {
     await deleteDoc(doc(db, 'retailers', uid, 'custom_products', clean));
+    telemetryFlushQueue.clearQueuedStockBarcodes(uid, [clean]);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
 // ---------------------------------------------------------------------------
-// Retailer: POS Sales Bill + Atomic Stock Deduction
+// Retailer: POS Sales Bill (1 immediate write/bill + batched telemetry queue)
 // ---------------------------------------------------------------------------
 
 export async function saveSalesBillWithStockDeduction(
@@ -1041,176 +1272,476 @@ export async function saveSalesBillWithStockDeduction(
 
   const totals = computeSalesTotals(sanitizedItems);
   const billRef = doc(collection(db, 'retailers', uid, 'sales_bills'));
-  const batch = writeBatch(db);
 
-  batch.set(billRef, {
-    billNo: clampText(billNo, FIELD_LIMITS.BILL_NO_MAX),
-    items: sanitizedItems,
-    grandTotal: totals.grandTotal,
-    totalCost: totals.totalCost,
-    profit: totals.profit,
-    paymentMode,
-    createdAt: serverTimestamp(),
-  });
+  // Write ONLY the sales receipt immediately (1 write/bill, 0 pre-bill getDoc reads)
+  try {
+    await setDoc(billRef, {
+      billNo: clampText(billNo, FIELD_LIMITS.BILL_NO_MAX),
+      items: sanitizedItems,
+      grandTotal: totals.grandTotal,
+      totalCost: totals.totalCost,
+      profit: totals.profit,
+      paymentMode,
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `retailers/${uid}/sales_bills`);
+  }
 
-  // Compact daily telemetry rollup for fast Market Intelligence (global_products ONLY)
+  // Enqueue stock, market_stock_current, market_sales_daily, and daily_pnl deltas locally
   const nowDate = new Date();
-  const dateKey = `${nowDate.getUTCFullYear()}-${String(nowDate.getUTCMonth() + 1).padStart(
+  const nowMs = nowDate.getTime();
+  const marketDateKey = `${nowDate.getUTCFullYear()}-${String(nowDate.getUTCMonth() + 1).padStart(
     2,
     '0',
   )}-${String(nowDate.getUTCDate()).padStart(2, '0')}`;
-  const monthKey = dateKey.slice(0, 7);
+  const monthKey = marketDateKey.slice(0, 7);
+  const pnlDateKey = todayISO(nowDate);
+
   const shopName = clampText(retailerMeta?.shopName || 'Retail Store', FIELD_LIMITS.SHOP_NAME_MAX);
   const shopCategory = clampText(retailerMeta?.shopCategory || '', 60);
   const pincode = normalizePincode(retailerMeta?.pincode || '');
   const state = clampText(resolveRetailerState(retailerMeta?.state, pincode), FIELD_LIMITS.STATE_MAX);
   const city = clampText(retailerMeta?.city || '', FIELD_LIMITS.CITY_MAX);
 
-  // Best-effort read of today's existing rollups so min/max/weighted avg billed price stay exact
-  const existingRollups = new Map<string, Record<string, unknown>>();
-  await Promise.all(
-    sanitizedItems.map(async (line) => {
-      const product = catalog.get(line.barcode);
-      if (!product || product.source === 'custom') return;
-      const rollupId = `${dateKey}_${uid}_${product.barcode}`.slice(0, 128);
-      if (existingRollups.has(rollupId)) return;
-      try {
-        const snap = await getDoc(doc(db, 'market_sales_daily', rollupId));
-        if (snap.exists()) {
-          existingRollups.set(rollupId, snap.data() as Record<string, unknown>);
-        }
-      } catch {
-        // Non-fatal offline/permission fallback uses atomic increment below
-      }
-    }),
-  );
-
+  // Normalize companyName on global products before enqueueing so telemetry matches rules & analytics
+  const enrichedCatalog = new Map<string, MergedProduct>();
   for (const line of sanitizedItems) {
     const product = catalog.get(line.barcode);
     if (!product) continue;
-    const nextStock = round2(product.stockQty - line.qty);
-    const listedSellingPrice = round2(
-      Math.max(0, product.sellingPrice >= 0 ? product.sellingPrice : line.sellingPrice),
+    const companyName = clampText(
+      product.companyName || extractCompanyName(product.attributes) || '',
+      FIELD_LIMITS.COMPANY_MAX,
     );
+    enrichedCatalog.set(line.barcode, {
+      ...product,
+      companyName,
+    });
+  }
 
-    if (product.source === 'custom') {
-      batch.set(doc(db, 'retailers', uid, 'custom_products', product.barcode), {
-        barcode: product.barcode,
-        name: product.name,
-        brand: product.brand,
-        category: product.category,
-        mrp: product.mrp,
-        sellingPrice: product.sellingPrice,
-        wholesaleCost: product.wholesaleCost,
-        mfgDate: product.mfgDate,
-        expiryDate: product.expiryDate,
-        stockQty: nextStock,
-        unit: product.unit || 'pcs',
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      batch.set(doc(db, 'retailers', uid, 'overrides', product.barcode), {
-        barcode: product.barcode,
-        sellingPrice: listedSellingPrice,
-        wholesaleCost: product.wholesaleCost,
-        stockQty: nextStock,
-        updatedAt: serverTimestamp(),
-      });
+  telemetryFlushQueue.enqueuePosSale({
+    retailer: {
+      uid,
+      shopName,
+      shopCategory,
+      state,
+      city,
+      pincode,
+    },
+    dateKey: marketDateKey,
+    monthKey,
+    pnlDateKey,
+    paymentMode,
+    grandTotal: totals.grandTotal,
+    totalCost: totals.totalCost,
+    profit: totals.profit,
+    items: sanitizedItems,
+    mergedMap: enrichedCatalog,
+    nowMs,
+  });
 
-      const rollupId = `${dateKey}_${uid}_${product.barcode}`.slice(0, 128);
-      const companyName = clampText(
-        product.companyName || extractCompanyName(product.attributes) || '',
-        FIELD_LIMITS.COMPANY_MAX,
-      );
-      const safeMrp = round2(Math.max(0, line.mrp || product.mrp));
-      const lineMrpValue = round2(Math.max(0, safeMrp * line.qty));
-      const lineDiscountValue = round2(lineMrpValue - line.lineTotal);
-      const billedPrice = round2(Math.max(0, line.sellingPrice));
+  // Trigger an automatic background flush if unique queued SKUs reached the threshold
+  const summary = telemetryFlushQueue.getPendingSummary(uid);
+  if (summary.uniqueSkuCount >= TELEMETRY_FLUSH_SKU_THRESHOLD) {
+    void flushTelemetryQueue(uid).catch(() => {
+      // Non-fatal: durable queue will retry on next timer/hide/login
+    });
+  }
 
-      const prevRollup = existingRollups.get(rollupId);
-      let avgSellingPrice = billedPrice;
-      let minSellingPrice = billedPrice;
-      let maxSellingPrice = billedPrice;
+  return {
+    id: billRef.id,
+    billNo,
+    items: sanitizedItems,
+    grandTotal: totals.grandTotal,
+    totalCost: totals.totalCost,
+    profit: totals.profit,
+    paymentMode,
+    createdAtMs: nowMs,
+  };
+}
 
-      if (prevRollup) {
-        const prevUnits = Math.max(0, Number(prevRollup.unitsSold ?? 0));
-        const prevRev = Math.max(0, Number(prevRollup.revenue ?? 0));
-        const prevMin = Number(prevRollup.minSellingPrice ?? prevRollup.avgSellingPrice ?? 0);
-        const prevMax = Number(prevRollup.maxSellingPrice ?? prevRollup.avgSellingPrice ?? 0);
-        const totalUnits = prevUnits + line.qty;
-        avgSellingPrice = totalUnits > 0 ? round2((prevRev + line.lineTotal) / totalUnits) : billedPrice;
-        minSellingPrice = prevMin > 0 ? round2(Math.min(prevMin, billedPrice)) : billedPrice;
-        maxSellingPrice = round2(Math.max(prevMax > 0 ? prevMax : billedPrice, billedPrice));
-        // Keep in-memory copy updated if same barcode appears twice on the same bill
-        existingRollups.set(rollupId, {
-          ...prevRollup,
-          unitsSold: totalUnits,
-          revenue: prevRev + line.lineTotal,
-          minSellingPrice,
-          maxSellingPrice,
-          avgSellingPrice,
-        });
-      } else {
-        existingRollups.set(rollupId, {
-          unitsSold: line.qty,
-          revenue: line.lineTotal,
-          minSellingPrice,
-          maxSellingPrice,
-          avgSellingPrice,
-        });
-      }
+// ---------------------------------------------------------------------------
+// Batched Telemetry & Stock Flush (chunked <= 400 ops/batch, partial-safe)
+// ---------------------------------------------------------------------------
 
-      batch.set(
-        doc(db, 'market_sales_daily', rollupId),
-        {
-          dateKey,
-          monthKey,
-          retailerUid: uid,
-          shopName,
-          shopCategory,
-          state,
-          city,
-          pincode,
-          barcode: product.barcode,
-          productName: clampText(product.name, FIELD_LIMITS.NAME_MAX),
-          brand: clampText(product.brand, FIELD_LIMITS.BRAND_MAX),
-          companyName,
-          category: clampText(product.category, FIELD_LIMITS.CATEGORY_MAX),
-          subCategory: clampText(product.subCategory || '', FIELD_LIMITS.SUBCATEGORY_MAX),
-          unit: clampText(product.unit || 'pcs', FIELD_LIMITS.UNIT_MAX) || 'pcs',
-          mrp: safeMrp,
-          unitsSold: increment(line.qty),
-          revenue: increment(line.lineTotal),
-          mrpValue: increment(lineMrpValue),
-          priceDiscountValue: increment(lineDiscountValue),
-          billCount: increment(1),
-          avgSellingPrice,
-          minSellingPrice,
-          maxSellingPrice,
-          updatedAt: serverTimestamp(),
+const activeFlushesByUid = new Map<string, Promise<{ flushedOps: number; remainingOps: number }>>();
+
+type FlushWorkUnit = {
+  apply: (batch: ReturnType<typeof writeBatch>) => void;
+  recordCommitted: (committed: CommittedTelemetryKeys) => void;
+};
+
+export async function flushTelemetryQueue(
+  uid: string,
+): Promise<{ flushedOps: number; remainingOps: number }> {
+  if (!uid) return { flushedOps: 0, remainingOps: 0 };
+  const inFlight = activeFlushesByUid.get(uid);
+  if (inFlight) return inFlight;
+
+  const task = (async () => {
+    await telemetryFlushQueue.hydrateFromIndexedDb(uid);
+    const snapshot = telemetryFlushQueue.getState(uid);
+    const workUnits: FlushWorkUnit[] = [];
+
+    // 1. Retailer global product overrides
+    for (const ov of Object.values(snapshot.pendingOverrides)) {
+      const barcode = sanitizeBarcode(ov.barcode);
+      if (!barcode) continue;
+      workUnits.push({
+        apply: (batch) => {
+          batch.set(
+            doc(db, 'retailers', uid, 'overrides', barcode),
+            {
+              barcode,
+              sellingPrice: round2(Math.max(0, ov.sellingPrice)),
+              wholesaleCost: round2(Math.max(0, ov.wholesaleCost)),
+              stockQty: round2(ov.stockQty),
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true },
+          );
         },
-        { merge: true },
-      );
-
-      upsertMarketStockToBatch(uid, batch, product, nextStock, retailerMeta, listedSellingPrice);
+        recordCommitted: (c) => {
+          (c.overrides ??= []).push({ barcode: ov.barcode, updatedAtMs: ov.updatedAtMs });
+        },
+      });
     }
-  }
 
-  try {
-    await batch.commit();
+    // 2. Retailer custom product stock updates (merge: true preserves name/brand/category)
+    for (const cp of Object.values(snapshot.pendingCustomProducts)) {
+      const barcode = sanitizeBarcode(cp.barcode);
+      if (!barcode) continue;
+      workUnits.push({
+        apply: (batch) => {
+          batch.set(
+            doc(db, 'retailers', uid, 'custom_products', barcode),
+            {
+              stockQty: round2(cp.stockQty),
+              sellingPrice: round2(Math.max(0, cp.sellingPrice)),
+              wholesaleCost: round2(Math.max(0, cp.wholesaleCost)),
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true },
+          );
+        },
+        recordCommitted: (c) => {
+          (c.customProducts ??= []).push({ barcode: cp.barcode, updatedAtMs: cp.updatedAtMs });
+        },
+      });
+    }
+
+    // 3. Manufacturer stock snapshots (`market_stock_current`)
+    for (const ms of Object.values(snapshot.pendingMarketStock)) {
+      const barcode = sanitizeBarcode(ms.barcode);
+      if (!barcode) continue;
+      const docId = `${uid}_${barcode}`.slice(0, 128);
+      workUnits.push({
+        apply: (batch) => {
+          batch.set(
+            doc(db, 'market_stock_current', docId),
+            {
+              retailerUid: uid,
+              shopName: clampText(ms.shopName || 'Retail Store', FIELD_LIMITS.SHOP_NAME_MAX),
+              shopCategory: clampText(ms.shopCategory || '', 60),
+              state: clampText(ms.state || '', FIELD_LIMITS.STATE_MAX),
+              city: clampText(ms.city || '', FIELD_LIMITS.CITY_MAX),
+              pincode: normalizePincode(ms.pincode || ''),
+              barcode,
+              productName: clampText(ms.productName || '', FIELD_LIMITS.NAME_MAX),
+              brand: clampText(ms.brand || '', FIELD_LIMITS.BRAND_MAX),
+              companyName: clampText(ms.companyName || '', FIELD_LIMITS.COMPANY_MAX),
+              category: clampText(ms.category || '', FIELD_LIMITS.CATEGORY_MAX),
+              subCategory: clampText(ms.subCategory || '', FIELD_LIMITS.SUBCATEGORY_MAX),
+              unit: clampText(ms.unit || 'pcs', FIELD_LIMITS.UNIT_MAX) || 'pcs',
+              mrp: round2(Math.max(0, ms.mrp)),
+              sellingPrice: round2(Math.max(0, ms.sellingPrice)),
+              stockQty: round2(ms.stockQty),
+              lowStockThreshold: 10,
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true },
+          );
+        },
+        recordCommitted: (c) => {
+          (c.marketStock ??= []).push({ barcode: ms.barcode, updatedAtMs: ms.updatedAtMs });
+        },
+      });
+    }
+
+    // 4. Manufacturer daily sales rollups (`market_sales_daily`)
+    for (const [salesKey, msd] of Object.entries(snapshot.pendingMarketSales)) {
+      const barcode = sanitizeBarcode(msd.barcode);
+      if (!barcode) continue;
+      const docId = `${msd.dateKey}_${uid}_${barcode}`.slice(0, 128);
+      workUnits.push({
+        apply: (batch) => {
+          batch.set(
+            doc(db, 'market_sales_daily', docId),
+            {
+              dateKey: msd.dateKey,
+              monthKey: msd.monthKey,
+              retailerUid: uid,
+              shopName: clampText(msd.shopName || 'Retail Store', FIELD_LIMITS.SHOP_NAME_MAX),
+              shopCategory: clampText(msd.shopCategory || '', 60),
+              state: clampText(msd.state || '', FIELD_LIMITS.STATE_MAX),
+              city: clampText(msd.city || '', FIELD_LIMITS.CITY_MAX),
+              pincode: normalizePincode(msd.pincode || ''),
+              barcode,
+              productName: clampText(msd.productName || '', FIELD_LIMITS.NAME_MAX),
+              brand: clampText(msd.brand || '', FIELD_LIMITS.BRAND_MAX),
+              companyName: clampText(msd.companyName || '', FIELD_LIMITS.COMPANY_MAX),
+              category: clampText(msd.category || '', FIELD_LIMITS.CATEGORY_MAX),
+              subCategory: clampText(msd.subCategory || '', FIELD_LIMITS.SUBCATEGORY_MAX),
+              unit: clampText(msd.unit || 'pcs', FIELD_LIMITS.UNIT_MAX) || 'pcs',
+              mrp: round2(Math.max(0, msd.mrp)),
+              unitsSold: increment(msd.unitsSoldDelta),
+              revenue: increment(msd.revenueDelta),
+              mrpValue: increment(msd.mrpValueDelta),
+              priceDiscountValue: increment(msd.priceDiscountDelta),
+              billCount: increment(msd.billCountDelta),
+              avgSellingPrice: round2(Math.max(0, msd.avgSellingPrice)),
+              minSellingPrice: round2(Math.max(0, msd.minSellingPrice)),
+              maxSellingPrice: round2(Math.max(0, msd.maxSellingPrice)),
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true },
+          );
+        },
+        recordCommitted: (c) => {
+          (c.marketSales ??= []).push({
+            key: salesKey,
+            unitsSoldDelta: msd.unitsSoldDelta,
+            revenueDelta: msd.revenueDelta,
+            mrpValueDelta: msd.mrpValueDelta,
+            priceDiscountDelta: msd.priceDiscountDelta,
+            billCountDelta: msd.billCountDelta,
+          });
+        },
+      });
+    }
+
+    // 5. Retailer compact daily P&L rollups (`retailers/{uid}/daily_pnl/{YYYY-MM-DD}`)
+    for (const pnl of Object.values(snapshot.pendingDailyPnl)) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(pnl.dateKey)) continue;
+      workUnits.push({
+        apply: (batch) => {
+          batch.set(
+            doc(db, 'retailers', uid, 'daily_pnl', pnl.dateKey),
+            {
+              dateKey: pnl.dateKey,
+              salesRevenue: increment(pnl.salesRevenueDelta),
+              salesCost: increment(pnl.salesCostDelta),
+              salesProfit: increment(pnl.salesProfitDelta),
+              billCount: increment(pnl.billCountDelta),
+              cashTotal: increment(pnl.cashDelta),
+              upiTotal: increment(pnl.upiDelta),
+              cardTotal: increment(pnl.cardDelta),
+              wholesaleTotal: increment(0),
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true },
+          );
+        },
+        recordCommitted: (c) => {
+          (c.dailyPnl ??= []).push({
+            dateKey: pnl.dateKey,
+            salesRevenueDelta: pnl.salesRevenueDelta,
+            salesCostDelta: pnl.salesCostDelta,
+            salesProfitDelta: pnl.salesProfitDelta,
+            billCountDelta: pnl.billCountDelta,
+            cashDelta: pnl.cashDelta,
+            upiDelta: pnl.upiDelta,
+            cardDelta: pnl.cardDelta,
+          });
+        },
+      });
+    }
+
+    if (workUnits.length === 0) {
+      return { flushedOps: 0, remainingOps: 0 };
+    }
+
+    let flushedOps = 0;
+    const CHUNK_SIZE = 400;
+
+    for (let i = 0; i < workUnits.length; i += CHUNK_SIZE) {
+      const chunk = workUnits.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const unit of chunk) {
+        unit.apply(batch);
+      }
+      await batch.commit();
+
+      // Clear ONLY the keys committed in this batch so partial failures keep remaining items safe
+      const committed: CommittedTelemetryKeys = {};
+      for (const unit of chunk) {
+        unit.recordCommitted(committed);
+      }
+      telemetryFlushQueue.markCommitted(uid, committed);
+      flushedOps += chunk.length;
+    }
+
+    const after = telemetryFlushQueue.getPendingSummary(uid);
+    return { flushedOps, remainingOps: after.totalWriteOps };
+  })().finally(() => {
+    activeFlushesByUid.delete(uid);
+  });
+
+  activeFlushesByUid.set(uid, task);
+  return task;
+}
+
+// ---------------------------------------------------------------------------
+// Retailer: Delta & On-Demand Read Helpers (zero-waste reads)
+// ---------------------------------------------------------------------------
+
+export async function fetchRetailerOverridesDelta(
+  uid: string,
+  sinceMs: number,
+): Promise<RetailerOverride[]> {
+  const colRef = collection(db, 'retailers', uid, 'overrides');
+  const q =
+    sinceMs > 0
+      ? query(colRef, where('updatedAt', '>', Timestamp.fromMillis(sinceMs)))
+      : query(colRef);
+  const snap = await getDocs(q);
+  return snap.docs.map((docSnap) => {
+    const d = docSnap.data();
     return {
-      id: billRef.id,
-      billNo,
-      items: sanitizedItems,
-      grandTotal: totals.grandTotal,
-      totalCost: totals.totalCost,
-      profit: totals.profit,
-      paymentMode,
-      createdAtMs: Date.now(),
+      barcode: String(d.barcode ?? docSnap.id),
+      sellingPrice: Number(d.sellingPrice ?? 0),
+      wholesaleCost: Number(d.wholesaleCost ?? 0),
+      stockQty: Number(d.stockQty ?? 0),
+      updatedAtMs: safeTimestampToMillis(d.updatedAt),
     };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `retailers/${uid}/sales_bills`);
+  });
+}
+
+export async function fetchRetailerCustomProductsDelta(
+  uid: string,
+  sinceMs: number,
+): Promise<CustomProduct[]> {
+  const colRef = collection(db, 'retailers', uid, 'custom_products');
+  const q =
+    sinceMs > 0
+      ? query(colRef, where('updatedAt', '>', Timestamp.fromMillis(sinceMs)))
+      : query(colRef);
+  const snap = await getDocs(q);
+  return snap.docs.map((docSnap) => {
+    const d = docSnap.data();
+    return {
+      barcode: String(d.barcode ?? docSnap.id),
+      name: String(d.name ?? ''),
+      brand: String(d.brand ?? ''),
+      category: String(d.category ?? ''),
+      mrp: Number(d.mrp ?? 0),
+      sellingPrice: Number(d.sellingPrice ?? 0),
+      wholesaleCost: Number(d.wholesaleCost ?? 0),
+      mfgDate: String(d.mfgDate ?? ''),
+      expiryDate: String(d.expiryDate ?? ''),
+      stockQty: Number(d.stockQty ?? 0),
+      unit: String(d.unit ?? 'pcs'),
+      updatedAtMs: safeTimestampToMillis(d.updatedAt),
+    };
+  });
+}
+
+export async function fetchSalesBillsInRange(
+  uid: string,
+  startISO: string,
+  endISO: string,
+): Promise<SalesBill[]> {
+  const colRef = collection(db, 'retailers', uid, 'sales_bills');
+  const constraints = [];
+  if (startISO && /^\d{4}-\d{2}-\d{2}$/.test(startISO)) {
+    const [y, m, d] = startISO.split('-').map(Number);
+    const startDate = new Date(y, m - 1, d, 0, 0, 0, 0);
+    constraints.push(where('createdAt', '>=', Timestamp.fromDate(startDate)));
   }
+  if (endISO && /^\d{4}-\d{2}-\d{2}$/.test(endISO)) {
+    const [y, m, d] = endISO.split('-').map(Number);
+    const endDate = new Date(y, m - 1, d, 23, 59, 59, 999);
+    constraints.push(where('createdAt', '<=', Timestamp.fromDate(endDate)));
+  }
+  const q = query(colRef, ...constraints, orderBy('createdAt', 'desc'), limit(1000));
+  const snap = await getDocs(q);
+  return snap.docs.map((docSnap) => {
+    const d = docSnap.data();
+    return {
+      id: docSnap.id,
+      billNo: String(d.billNo ?? ''),
+      items: Array.isArray(d.items) ? (d.items as SalesBill['items']) : [],
+      grandTotal: Number(d.grandTotal ?? 0),
+      totalCost: Number(d.totalCost ?? 0),
+      profit: Number(d.profit ?? 0),
+      paymentMode: (d.paymentMode as SalesBill['paymentMode']) || 'Cash',
+      createdAtMs: safeTimestampToMillis(d.createdAt),
+    };
+  });
+}
+
+export async function fetchRecentWholesaleBills(
+  uid: string,
+  days = 60,
+): Promise<WholesaleBill[]> {
+  const cutoffDate = new Date();
+  cutoffDate.setDate(cutoffDate.getDate() - Math.max(1, days));
+  const cutoffISO = todayISO(cutoffDate);
+  const colRef = collection(db, 'retailers', uid, 'wholesale_bills');
+  const q = query(
+    colRef,
+    where('date', '>=', cutoffISO),
+    orderBy('date', 'desc'),
+    limit(500),
+  );
+  const snap = await getDocs(q);
+  return snap.docs
+    .map((docSnap) => {
+      const d = docSnap.data();
+      return {
+        id: docSnap.id,
+        supplierName: String(d.supplierName ?? ''),
+        invoiceNo: String(d.invoiceNo ?? ''),
+        date: String(d.date ?? ''),
+        items: Array.isArray(d.items) ? (d.items as WholesaleBill['items']) : [],
+        totalAmount: Number(d.totalAmount ?? 0),
+        createdAtMs: safeTimestampToMillis(d.createdAt),
+        updatedAtMs: safeTimestampToMillis(d.updatedAt),
+      };
+    })
+    .sort((a, b) => (b.date !== a.date ? b.date.localeCompare(a.date) : b.createdAtMs - a.createdAtMs));
+}
+
+export async function fetchDailyPnlRange(
+  uid: string,
+  startISO: string,
+  endISO: string,
+): Promise<DailyPnlDoc[]> {
+  const colRef = collection(db, 'retailers', uid, 'daily_pnl');
+  const constraints = [];
+  if (startISO && /^\d{4}-\d{2}-\d{2}$/.test(startISO)) {
+    constraints.push(where(documentId(), '>=', startISO));
+  }
+  if (endISO && /^\d{4}-\d{2}-\d{2}$/.test(endISO)) {
+    constraints.push(where(documentId(), '<=', endISO));
+  }
+  const q = query(colRef, ...constraints, orderBy(documentId(), 'asc'), limit(366));
+  const snap = await getDocs(q);
+  return snap.docs.map((docSnap) => {
+    const d = docSnap.data();
+    return {
+      dateKey: String(d.dateKey ?? docSnap.id),
+      salesRevenue: round2(Number(d.salesRevenue ?? 0)),
+      salesCost: round2(Number(d.salesCost ?? 0)),
+      salesProfit: round2(Number(d.salesProfit ?? 0)),
+      billCount: Math.max(0, Math.round(Number(d.billCount ?? 0))),
+      cashTotal: round2(Number(d.cashTotal ?? 0)),
+      upiTotal: round2(Number(d.upiTotal ?? 0)),
+      cardTotal: round2(Number(d.cardTotal ?? 0)),
+      wholesaleTotal: round2(Number(d.wholesaleTotal ?? 0)),
+      updatedAtMs: safeTimestampToMillis(d.updatedAt),
+    };
+  });
 }
 
 export async function deleteSalesBill(uid: string, billId: string): Promise<void> {
@@ -1272,6 +1803,31 @@ function applyWholesaleStockDeltasToBatch(
   }
 }
 
+function addWholesaleDeltaToDailyPnl(
+  uid: string,
+  batch: ReturnType<typeof writeBatch>,
+  dateKey: string,
+  amountDelta: number,
+): void {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey) || Math.abs(amountDelta) < 0.005) return;
+  batch.set(
+    doc(db, 'retailers', uid, 'daily_pnl', dateKey),
+    {
+      dateKey,
+      salesRevenue: increment(0),
+      salesCost: increment(0),
+      salesProfit: increment(0),
+      billCount: increment(0),
+      cashTotal: increment(0),
+      upiTotal: increment(0),
+      cardTotal: increment(0),
+      wholesaleTotal: increment(round2(amountDelta)),
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true },
+  );
+}
+
 export async function saveWholesaleBillWithStockSync(
   uid: string,
   payload: {
@@ -1284,7 +1840,7 @@ export async function saveWholesaleBillWithStockSync(
   previousBill: WholesaleBill | null,
   catalog: Map<string, MergedProduct>,
   retailerMeta?: RetailerStockMeta,
-): Promise<void> {
+): Promise<WholesaleBill> {
   const supplierName = clampText(payload.supplierName, FIELD_LIMITS.SUPPLIER_MAX);
   if (!supplierName) throw new Error('Supplier name is required.');
   if (payload.items.length === 0) throw new Error('Add at least one item to the wholesale bill.');
@@ -1301,6 +1857,8 @@ export async function saveWholesaleBillWithStockSync(
   }));
 
   const totalAmount = computeWholesaleTotal(sanitizedItems);
+  const cleanDate = clampText(payload.date, FIELD_LIMITS.DATE_MAX);
+  const cleanInvoice = clampText(payload.invoiceNo, FIELD_LIMITS.INVOICE_MAX);
   const billRef = payload.id
     ? doc(db, 'retailers', uid, 'wholesale_bills', payload.id)
     : doc(collection(db, 'retailers', uid, 'wholesale_bills'));
@@ -1310,8 +1868,8 @@ export async function saveWholesaleBillWithStockSync(
   if (previousBill) {
     batch.update(billRef, {
       supplierName,
-      invoiceNo: clampText(payload.invoiceNo, FIELD_LIMITS.INVOICE_MAX),
-      date: clampText(payload.date, FIELD_LIMITS.DATE_MAX),
+      invoiceNo: cleanInvoice,
+      date: cleanDate,
       items: sanitizedItems,
       totalAmount,
       updatedAt: serverTimestamp(),
@@ -1319,8 +1877,8 @@ export async function saveWholesaleBillWithStockSync(
   } else {
     batch.set(billRef, {
       supplierName,
-      invoiceNo: clampText(payload.invoiceNo, FIELD_LIMITS.INVOICE_MAX),
-      date: clampText(payload.date, FIELD_LIMITS.DATE_MAX),
+      invoiceNo: cleanInvoice,
+      date: cleanDate,
       items: sanitizedItems,
       totalAmount,
       createdAt: serverTimestamp(),
@@ -1337,8 +1895,39 @@ export async function saveWholesaleBillWithStockSync(
     retailerMeta,
   );
 
+  // Atomically keep compact daily_pnl wholesaleTotal in sync
+  if (previousBill) {
+    if (previousBill.date === cleanDate) {
+      addWholesaleDeltaToDailyPnl(uid, batch, cleanDate, round2(totalAmount - previousBill.totalAmount));
+    } else {
+      addWholesaleDeltaToDailyPnl(uid, batch, previousBill.date, round2(-previousBill.totalAmount));
+      addWholesaleDeltaToDailyPnl(uid, batch, cleanDate, totalAmount);
+    }
+  } else {
+    addWholesaleDeltaToDailyPnl(uid, batch, cleanDate, totalAmount);
+  }
+
   try {
     await batch.commit();
+    const affectedBarcodes = Array.from(
+      new Set([
+        ...(previousBill ? previousBill.items.map((i) => sanitizeBarcode(i.barcode)) : []),
+        ...sanitizedItems.map((i) => i.barcode),
+      ]),
+    ).filter(Boolean);
+    telemetryFlushQueue.clearQueuedStockBarcodes(uid, affectedBarcodes);
+
+    const nowMs = Date.now();
+    return {
+      id: billRef.id,
+      supplierName,
+      invoiceNo: cleanInvoice,
+      date: cleanDate,
+      items: sanitizedItems,
+      totalAmount,
+      createdAtMs: previousBill?.createdAtMs ?? nowMs,
+      updatedAtMs: nowMs,
+    };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `retailers/${uid}/wholesale_bills`);
   }
@@ -1353,8 +1942,13 @@ export async function deleteWholesaleBillWithStockSync(
   const batch = writeBatch(db);
   batch.delete(doc(db, 'retailers', uid, 'wholesale_bills', bill.id));
   applyWholesaleStockDeltasToBatch(uid, batch, bill.items, [], catalog, retailerMeta);
+  addWholesaleDeltaToDailyPnl(uid, batch, bill.date, round2(-bill.totalAmount));
   try {
     await batch.commit();
+    const affectedBarcodes = Array.from(
+      new Set(bill.items.map((i) => sanitizeBarcode(i.barcode))),
+    ).filter(Boolean);
+    telemetryFlushQueue.clearQueuedStockBarcodes(uid, affectedBarcodes);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `retailers/${uid}/wholesale_bills/${bill.id}`);
   }

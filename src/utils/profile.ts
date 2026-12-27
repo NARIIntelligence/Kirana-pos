@@ -121,3 +121,109 @@ export function validateManufacturerInquiry(
     },
   };
 }
+
+export interface NewUserProfileDraftInput {
+  email: string;
+  role: 'retailer' | 'reseller' | 'manufacturer' | 'super_admin';
+  requestedShopName?: string;
+  referredByResellerUid?: string;
+  referredByCode?: string;
+  resellerFullName?: string;
+  resellerPhone?: string;
+  resellerCity?: string;
+  resellerUpiId?: string;
+  referralCode?: string;
+  manufacturerCompanyName?: string;
+  manufacturerContactPerson?: string;
+  manufacturerContactPhone?: string;
+}
+
+/**
+ * Builds a strictly sanitized, Firestore-rules-compliant creation payload (without timestamps)
+ * for a new `users/{uid}` document across all supported portal roles.
+ */
+export function buildNewUserProfileFields(
+  input: NewUserProfileDraftInput,
+): Record<string, unknown> {
+  const email = clampText(input.email, 254);
+
+  if (input.role === 'manufacturer') {
+    const shopName =
+      clampText(
+        input.manufacturerCompanyName || input.requestedShopName || '',
+        FIELD_LIMITS.SHOP_NAME_MAX,
+      ) || 'Manufacturer Account';
+    return {
+      email,
+      role: 'manufacturer',
+      shopName,
+      assignedCompanyName: '',
+      assignedBrands: [],
+      manufacturerStatus: 'pending_approval',
+      contactPerson: clampText(input.manufacturerContactPerson || '', FIELD_LIMITS.OWNER_NAME_MAX),
+      contactPhone: clampText(input.manufacturerContactPhone || '', FIELD_LIMITS.PHONE_MAX),
+    };
+  }
+
+  if (input.role === 'reseller') {
+    const fullName =
+      clampText(input.resellerFullName || input.requestedShopName || '', 120) ||
+      'QuickBill Partner';
+    const shopName =
+      clampText(`Partner — ${fullName}`, FIELD_LIMITS.SHOP_NAME_MAX) || 'QuickBill Partner';
+    const referralCode = String(input.referralCode ?? '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, '')
+      .slice(0, 24);
+    const fields: Record<string, unknown> = {
+      email,
+      role: 'reseller',
+      shopName,
+      fullName,
+      phone: clampText(input.resellerPhone || '', FIELD_LIMITS.PHONE_MAX),
+      city: clampText(input.resellerCity || '', FIELD_LIMITS.CITY_MAX),
+      upiId: clampText(input.resellerUpiId || '', 100),
+      resellerStatus: 'active',
+    };
+    if (referralCode.length >= 4) {
+      fields.referralCode = referralCode;
+    }
+    return fields;
+  }
+
+  if (input.role === 'super_admin') {
+    const shopName =
+      clampText(input.requestedShopName || '', FIELD_LIMITS.SHOP_NAME_MAX) ||
+      'Catalog Administration';
+    return {
+      email,
+      role: 'super_admin',
+      shopName,
+    };
+  }
+
+  // Default: retailer
+  const shopName =
+    clampText(input.requestedShopName || '', FIELD_LIMITS.SHOP_NAME_MAX) || 'My Retail Store';
+  const fields: Record<string, unknown> = {
+    email,
+    role: 'retailer',
+    shopName,
+    subscriptionStatus: 'inactive',
+  };
+
+  const refUid = clampText(input.referredByResellerUid || '', 128);
+  const refCode = String(input.referredByCode ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, '')
+    .slice(0, 24);
+  if (refUid && refCode.length >= 4) {
+    fields.referredByResellerUid = refUid;
+    fields.referredByCode = refCode;
+  }
+
+  return fields;
+}
+

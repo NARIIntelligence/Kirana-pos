@@ -20,6 +20,39 @@ import { KeyedTtlCache } from './ttlCache.ts';
 const DATABLUE_BASE_URL = 'https://api.datablue.dev/v1/data/blinkit';
 const DATABLUE_SEARCH_TIMEOUT_MS = 20000;
 const DATABLUE_DETAIL_TIMEOUT_MS = 10000;
+const DATABLUE_RETRY_DELAY_MS = 1200;
+
+function isTransientGatewayStatus(status: number): boolean {
+  return status === 502 || status === 503 || status === 504;
+}
+
+async function fetchDataBlueWithRetry(
+  url: string,
+  apiKey: string,
+  body: Record<string, unknown>,
+  timeoutMs: number,
+): Promise<Response> {
+  const makeRequest = () =>
+    fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+  const first = await makeRequest();
+  if (!isTransientGatewayStatus(first.status)) {
+    return first;
+  }
+
+  // Drain first response body cleanly before retrying once after 1200ms
+  await first.text().catch(() => '');
+  await new Promise((resolve) => setTimeout(resolve, DATABLUE_RETRY_DELAY_MS));
+  return makeRequest();
+}
 
 const MAX_ENRICH_ITEMS = 50;
 const MAX_VARIATIONS_PER_PARENT = 6;
@@ -114,15 +147,24 @@ export async function searchBlinkitProducts(
     payload.location_key = 'blr_koramangala';
   }
 
-  const response = await fetch(`${DATABLUE_BASE_URL}/products`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(DATABLUE_SEARCH_TIMEOUT_MS),
-  });
+  let response: Response;
+  try {
+    response = await fetchDataBlueWithRetry(
+      `${DATABLUE_BASE_URL}/products`,
+      apiKey,
+      payload,
+      DATABLUE_SEARCH_TIMEOUT_MS,
+    );
+  } catch (err) {
+    if (isTimeoutError(err)) {
+      throw new BlinkitServiceError(
+        504,
+        'DataBlue search API timed out. Please retry in a few seconds.',
+      );
+    }
+    const msg = err instanceof Error ? err.message : 'Unable to reach DataBlue search API.';
+    throw new BlinkitServiceError(502, `DataBlue search API unreachable: ${msg}`);
+  }
 
   const text = await response.text();
   let jsonBody: unknown = null;
@@ -133,7 +175,9 @@ export async function searchBlinkitProducts(
   }
 
   if (!response.ok) {
-    let errMsg = `DataBlue search API failed (${response.status}).`;
+    let errMsg = isTransientGatewayStatus(response.status)
+      ? `DataBlue search API temporarily unavailable (HTTP ${response.status}). Please retry in a few seconds.`
+      : `DataBlue search API failed (${response.status}).`;
     if (jsonBody && typeof jsonBody === 'object') {
       const obj = jsonBody as { error?: unknown; message?: unknown };
       if (typeof obj.error === 'string' && obj.error.trim()) {
@@ -211,15 +255,12 @@ async function fetchRawProductPayload(
   else reqPayload.location_key = effectiveLoc;
 
   try {
-    const res = await fetch(`${DATABLUE_BASE_URL}/product`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(reqPayload),
-      signal: AbortSignal.timeout(DATABLUE_DETAIL_TIMEOUT_MS),
-    });
+    const res = await fetchDataBlueWithRetry(
+      `${DATABLUE_BASE_URL}/product`,
+      apiKey,
+      reqPayload,
+      DATABLUE_DETAIL_TIMEOUT_MS,
+    );
 
     const text = await res.text();
     let jsonBody: unknown = null;

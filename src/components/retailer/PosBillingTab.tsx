@@ -20,6 +20,7 @@ interface PosBillingTabProps {
   mergedMap: Map<string, MergedProduct>;
   existingBillsCount: number;
   loadingCatalog: boolean;
+  onOptimisticPosSale?: (items: SalesBillItem[]) => void;
   onPrintBill: (bill: SalesBill) => void;
   onNotify: (kind: 'success' | 'error', text: string) => void;
 }
@@ -32,6 +33,7 @@ export function PosBillingTab({
   mergedMap,
   existingBillsCount,
   loadingCatalog,
+  onOptimisticPosSale,
   onPrintBill,
   onNotify,
 }: PosBillingTabProps) {
@@ -136,6 +138,7 @@ export function PosBillingTab({
         mergedMap,
         retailerMeta,
       );
+      onOptimisticPosSale?.(saved.items);
       setCart([]);
       setPaymentMode('Cash');
       onNotify('success', `Bill ${saved.billNo} saved (${formatINR(saved.grandTotal)}).`);
@@ -146,7 +149,7 @@ export function PosBillingTab({
     } finally {
       setSaving(false);
     }
-  }, [cart, existingBillsCount, mergedMap, onNotify, onPrintBill, paymentMode, retailerMeta, saving, uid]);
+  }, [cart, existingBillsCount, mergedMap, onNotify, onOptimisticPosSale, onPrintBill, paymentMode, retailerMeta, saving, uid]);
 
   // Keyboard shortcuts: F2 to focus scanner, Ctrl+P / Cmd+P to Save & Print
   useEffect(() => {

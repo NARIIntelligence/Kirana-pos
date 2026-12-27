@@ -9,6 +9,7 @@ import {
   queryPeerCompanyInsights,
 } from './manufacturerService.ts';
 import {
+  computeGeneratedInsightDocId,
   getRelevantMemoryForPrompt,
   refreshManufacturerMemory,
   saveGeneratedInsight,
@@ -22,7 +23,16 @@ import {
 } from './pincodeService.ts';
 import { parsePincodeList } from '../src/utils/indianGeo.ts';
 import { getEffectiveApprovedKeywords } from '../src/utils/manufacturerScope.ts';
-import type { IntelligenceDateRange } from '../src/utils/marketIntelligence.ts';
+import {
+  resolveDateWindows,
+  type DistrictFilterSelection,
+  type IntelligenceDateRange,
+  type MarketIntelligenceResponse,
+} from '../src/utils/marketIntelligence.ts';
+import type { StockIntelligenceResponse } from '../src/utils/stockIntelligence.ts';
+import type { PricingComplianceResponse } from '../src/utils/pricingIntelligence.ts';
+import type { PeerInsightsResponse } from '../src/utils/peerInsights.ts';
+import { detectManufacturerAiIntents } from '../src/utils/aiIntent.ts';
 
 let sharedGeminiClient: GoogleGenAI | null = null;
 async function getGeminiClient(): Promise<GoogleGenAI> {
@@ -100,153 +110,72 @@ export interface AiAnalystResponse {
   memoryCount?: number;
   memoryUsedCount?: number;
   savedInsightId?: string | null;
+  latencyMs: number;
+  fastMode: boolean;
 }
 
 const ANALYST_TOOLS = [
   {
     type: 'function' as const,
-    name: 'get_sales_overview',
-    description:
-      'Fetch executive KPI summary for the authenticated manufacturer (own approved-keyword revenue, units, growth vs prior period, price realization vs MRP, distribution %, and k-anonymized category share if >=3 companies and >=3 stores).',
-    parameters: {
-      type: 'object',
-      properties: {
-        dateRange: {
-          type: 'string',
-          description: 'One of: 7d, 30d, 90d, this_month, last_month',
-        },
-        state: { type: 'string', description: 'Optional Indian state/UT filter' },
-        city: { type: 'string', description: 'Optional city filter' },
-        pincodes: {
-          type: 'string',
-          description: 'Optional comma-separated 6-digit Indian pincodes',
-        },
-        brand: { type: 'string', description: 'Optional own brand filter' },
-        category: { type: 'string', description: 'Optional category filter' },
-        approvedKeyword: {
-          type: 'string',
-          description: 'Optional Super Admin-approved keyword filter',
-        },
-      },
-    },
-  },
-  {
-    type: 'function' as const,
-    name: 'get_retailer_sales',
-    description:
-      'Fetch retailer-level sales breakdown strictly for this manufacturer own approved-keyword SKUs (store name, city, state, pincode, units, revenue, SKU count, ASP vs MRP, below-MRP flag).',
-    parameters: {
-      type: 'object',
-      properties: {
-        dateRange: { type: 'string', description: '7d, 30d, 90d, this_month, last_month' },
-        state: { type: 'string' },
-        city: { type: 'string' },
-        pincodes: { type: 'string' },
-        sortBy: {
-          type: 'string',
-          description: 'revenue, units, skus, or below_mrp',
-        },
-        limit: { type: 'number', description: 'Max rows to return (default 15, max 30)' },
-      },
-    },
-  },
-  {
-    type: 'function' as const,
-    name: 'get_sku_and_catalog_health',
-    description:
-      'Fetch own SKU sales leaderboard, price leakage / above-MRP alerts, and optional dormant catalog SKUs that exist in global_products matching approved keywords but had zero sales in the window.',
-    parameters: {
-      type: 'object',
-      properties: {
-        dateRange: { type: 'string', description: '7d, 30d, 90d, this_month, last_month' },
-        includeDormant: {
-          type: 'boolean',
-          description: 'Include matching Global Catalog SKUs with 0 sales in period',
-        },
-        onlyPriceAlerts: {
-          type: 'boolean',
-          description: 'Return only SKUs with below_mrp_heavy or above_mrp alerts',
-        },
-        limit: { type: 'number', description: 'Max SKUs to return (default 20, max 40)' },
-      },
-    },
-  },
-  {
-    type: 'function' as const,
-    name: 'get_geo_breakdown',
-    description:
-      'Fetch own revenue, units, active stores, velocity per store, and privacy-gated category share by state, city, or pincode.',
-    parameters: {
-      type: 'object',
-      properties: {
-        level: {
-          type: 'string',
-          description: 'One of: states, cities, pincodes',
-        },
-        dateRange: { type: 'string' },
-        state: { type: 'string' },
-        city: { type: 'string' },
-        limit: { type: 'number', description: 'Max rows (default 15, max 30)' },
-      },
-    },
-  },
-  {
-    type: 'function' as const,
-    name: 'get_category_benchmarks_and_whitespace',
-    description:
-      'Fetch k-anonymized category benchmarks (own share vs rest of market; suppressed unless >=3 companies and >=3 stores) and white-space active stores not yet stocking this manufacturer.',
-    parameters: {
-      type: 'object',
-      properties: {
-        dateRange: { type: 'string' },
-        state: { type: 'string' },
-        city: { type: 'string' },
-        pincodes: { type: 'string' },
-        category: { type: 'string' },
-        limit: { type: 'number', description: 'Max white-space stores (default 20, max 30)' },
-      },
-    },
-  },
-  {
-    type: 'function' as const,
     name: 'lookup_indian_geography',
     description:
-      'Resolve any Indian State, District, or 6-digit Pincode via the official India Post directory. When given a districtName, also returns this manufacturer\'s privacy-safe District Pincode Coverage (covered vs uncovered official pincodes and boolean category demand only).',
+      'Resolve any Indian State, District, or 6-digit Pincode via the official India Post directory. When given a districtName, also returns this manufacturer\'s privacy-safe District Pincode Coverage.',
     parameters: {
       type: 'object',
       properties: {
-        stateName: {
-          type: 'string',
-          description: 'Optional Indian State/UT name (e.g. Uttar Pradesh, Maharashtra)',
-        },
-        districtName: {
-          type: 'string',
-          description: 'Optional Indian District name (e.g. Lucknow, Pune, Ernakulam)',
-        },
-        pincode: {
-          type: 'string',
-          description: 'Optional 6-digit Indian pincode (e.g. 226010)',
-        },
+        stateName: { type: 'string', description: 'Optional Indian State/UT name' },
+        districtName: { type: 'string', description: 'Optional Indian District name' },
+        pincode: { type: 'string', description: 'Optional 6-digit Indian pincode' },
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'get_sales_overview',
+    description:
+      'Fetch executive KPI summary for a different Indian state/city/district than already pre-fetched.',
+    parameters: {
+      type: 'object',
+      properties: {
+        dateRange: { type: 'string', description: '7d, 30d, 90d, this_month, last_month' },
+        state: { type: 'string' },
+        city: { type: 'string' },
+        pincodes: { type: 'string' },
+        brand: { type: 'string' },
+        category: { type: 'string' },
+        approvedKeyword: { type: 'string' },
       },
     },
   },
   {
     type: 'function' as const,
     name: 'get_retailer_stock_intelligence',
-    description:
-      'Fetch live own-brand retailer stock units, Out-of-Stock (OOS) alerts, Low-Stock counts, in-stock %, and Days of Inventory (DOI) broken down by Area/Locality, City/District, Pincode, and individual Store.',
+    description: 'Fetch live own-brand retailer stock & OOS alerts for a different state/city/pincode.',
     parameters: {
       type: 'object',
       properties: {
-        state: { type: 'string', description: 'Optional Indian state/UT filter' },
-        city: { type: 'string', description: 'Optional city/district filter' },
-        pincodes: { type: 'string', description: 'Optional comma-separated 6-digit pincodes' },
-        stockStatus: {
-          type: 'string',
-          description: 'Optional filter: all, oos, low, healthy',
-        },
-        brand: { type: 'string', description: 'Optional own brand filter' },
-        approvedKeyword: { type: 'string', description: 'Optional approved keyword filter' },
+        state: { type: 'string' },
+        city: { type: 'string' },
+        pincodes: { type: 'string' },
+        stockStatus: { type: 'string', description: 'all, oos, low, healthy' },
+        brand: { type: 'string' },
+        approvedKeyword: { type: 'string' },
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'get_pricing_and_mrp_compliance',
+    description: 'Fetch retailer selling price vs MRP compliance for a different state/city/pincode.',
+    parameters: {
+      type: 'object',
+      properties: {
+        dateRange: { type: 'string' },
+        state: { type: 'string' },
+        city: { type: 'string' },
+        pincodes: { type: 'string' },
+        pricingStatus: { type: 'string', description: 'all, below_mrp, at_mrp, or above_mrp' },
+        limit: { type: 'number' },
       },
     },
   },
@@ -254,38 +183,15 @@ const ANALYST_TOOLS = [
     type: 'function' as const,
     name: 'get_peer_company_insights',
     description:
-      'Fetch privacy-safe, NON-SALES competitive intelligence on overlapping peer companies (assortment breadth, pack-size MRP tiers, MRP index vs own portfolio, presence tier, shelf-availability band, and directional momentum band). Contains ZERO competitor sales revenue, units sold, bill counts, wholesale costs, exact stock units, or store names.',
+      'Fetch privacy-safe, NON-SALES competitive intelligence on overlapping peer companies for a different state/city/pincode.',
     parameters: {
       type: 'object',
       properties: {
-        state: { type: 'string', description: 'Optional Indian state/UT filter' },
-        city: { type: 'string', description: 'Optional city/district filter' },
-        pincodes: { type: 'string', description: 'Optional comma-separated 6-digit pincodes' },
-        category: { type: 'string', description: 'Optional overlapping category filter' },
-        peerCompany: { type: 'string', description: 'Optional peer company name to focus on' },
-      },
-    },
-  },
-  {
-    type: 'function' as const,
-    name: 'get_pricing_and_mrp_compliance',
-    description:
-      'Fetch retailer listed selling price vs MRP and POS billed price compliance for own approved-keyword SKUs across stores, SKUs, and areas/pincodes. Identifies retailers discounting below MRP, price leakage in Rs, price realization %, and stores overcharging above MRP.',
-    parameters: {
-      type: 'object',
-      properties: {
-        dateRange: { type: 'string', description: '7d, 30d, 90d, this_month, last_month' },
-        state: { type: 'string', description: 'Optional Indian state/UT filter' },
-        city: { type: 'string', description: 'Optional city/district filter' },
-        pincodes: { type: 'string', description: 'Optional comma-separated 6-digit pincodes' },
-        brand: { type: 'string', description: 'Optional own brand filter' },
-        category: { type: 'string', description: 'Optional category filter' },
-        approvedKeyword: { type: 'string', description: 'Optional Super Admin-approved keyword filter' },
-        pricingStatus: {
-          type: 'string',
-          description: 'Optional status filter: all, below_mrp, at_mrp, or above_mrp',
-        },
-        limit: { type: 'number', description: 'Max store-SKU rows to return (default 20, max 40)' },
+        state: { type: 'string' },
+        city: { type: 'string' },
+        pincodes: { type: 'string' },
+        category: { type: 'string' },
+        peerCompany: { type: 'string' },
       },
     },
   },
@@ -327,16 +233,17 @@ function buildEffectiveToolFilters(
       merged.geoLevel = parsed.length === 1 ? 'pincode' : 'pincode_cluster';
     }
   }
-  if (typeof args.brand === 'string' && args.brand.trim()) {
-    merged.brand = args.brand.trim();
-  }
-  if (typeof args.category === 'string' && args.category.trim()) {
-    merged.category = args.category.trim();
-  }
+  if (typeof args.brand === 'string' && args.brand.trim()) merged.brand = args.brand.trim();
+  if (typeof args.category === 'string' && args.category.trim()) merged.category = args.category.trim();
   if (typeof args.approvedKeyword === 'string' && args.approvedKeyword.trim()) {
     merged.approvedKeyword = args.approvedKeyword.trim();
   }
   return merged;
+}
+
+function asStringArray(val: unknown): string[] {
+  if (!Array.isArray(val)) return [];
+  return val.map((s) => String(s || '').trim()).filter(Boolean);
 }
 
 function summarizeGeography(scope: {
@@ -354,6 +261,62 @@ function clampLimit(val: unknown, fallback: number, max: number): number {
   const n = Number(val);
   if (!Number.isFinite(n) || n <= 0) return fallback;
   return Math.min(max, Math.floor(n));
+}
+
+function trimIntelSummary(intel: MarketIntelligenceResponse) {
+  return {
+    scope: intel.scope,
+    summary: intel.summary,
+    topBrands: intel.brandLeaderboard.slice(0, 8),
+    topRetailers: intel.retailerBreakdown.slice(0, 12),
+    topSkus: intel.skuLeaderboard.slice(0, 12),
+    topCities: intel.geoBreakdown.cities.slice(0, 10),
+    topPincodes: intel.geoBreakdown.pincodes.slice(0, 10),
+    categoryBenchmarks: intel.categoryBenchmarks.slice(0, 8),
+    whiteSpaceStores: intel.whiteSpaceStores.slice(0, 10),
+    ...(intel.stockSummary ? { stockSummary: intel.stockSummary } : {}),
+  };
+}
+
+function trimStockSummary(stock: StockIntelligenceResponse) {
+  return {
+    source: stock.source,
+    kpis: stock.kpis,
+    topAreas: stock.byArea.slice(0, 10),
+    topPincodes: stock.byPincode.slice(0, 10),
+    topHotspots: stock.topHotspots.slice(0, 10),
+    topStoresNeedingRestock: stock.byStore.slice(0, 12).map((s) => ({
+      shopName: s.shopName,
+      area: s.area,
+      city: s.city,
+      pincode: s.pincode,
+      totalStockUnits: s.totalStockUnits,
+      lowStockCount: s.lowStockCount,
+      outOfStockCount: s.outOfStockCount,
+      inStockRatePct: s.inStockRatePct,
+      avgDaysOfInventory: s.avgDaysOfInventory,
+      urgentSkus: s.skus.filter((k) => k.status !== 'Healthy').slice(0, 4),
+    })),
+  };
+}
+
+function trimPricingSummary(pricing: PricingComplianceResponse) {
+  return {
+    pricingStatusFilter: pricing.pricingStatusFilter,
+    kpis: pricing.kpis,
+    topStoreSkuAlerts: pricing.storeSkuPricing.slice(0, 12),
+    topSkuPricing: pricing.skuPricing.slice(0, 12),
+    topAreaPriceIndex: pricing.geoPricing.slice(0, 10),
+  };
+}
+
+function trimPeerSummary(peer: PeerInsightsResponse) {
+  return {
+    ownBaseline: peer.ownBaseline,
+    availablePeers: peer.availablePeers,
+    peers: peer.peers.slice(0, 10),
+    privacyNotice: peer.privacyNotice,
+  };
 }
 
 function extractStructuredJson(rawText: string): Partial<{
@@ -384,7 +347,7 @@ function extractStructuredJson(rawText: string): Partial<{
             (k): k is Record<string, unknown> =>
               Boolean(k) && typeof k === 'object' && typeof (k as Record<string, unknown>).label === 'string',
           )
-          .slice(0, 6)
+          .slice(0, 4)
           .map((k) => ({
             label: String(k.label).slice(0, 60),
             value: String(k.value ?? '').slice(0, 60),
@@ -400,7 +363,7 @@ function extractStructuredJson(rawText: string): Partial<{
           title: String(dt.title ?? 'Key Findings').slice(0, 100),
           columns: dt.columns.slice(0, 8).map((c) => String(c)),
           rows: dt.rows
-            .slice(0, 20)
+            .slice(0, 8)
             .filter((r): r is unknown[] => Array.isArray(r))
             .map((r) =>
               r.slice(0, 8).map((cell) => (typeof cell === 'number' ? cell : String(cell ?? ''))),
@@ -431,7 +394,7 @@ function extractStructuredJson(rawText: string): Partial<{
     const followUpQuestions = Array.isArray(parsed.followUpQuestions)
       ? parsed.followUpQuestions
           .filter((q): q is string => typeof q === 'string' && q.trim().length > 0)
-          .slice(0, 4)
+          .slice(0, 3)
           .map((q) => q.trim().slice(0, 140))
       : [];
 
@@ -447,10 +410,42 @@ function extractStructuredJson(rawText: string): Partial<{
   }
 }
 
+async function callGeminiWithFallback(
+  ai: GoogleGenAI,
+  params: {
+    systemInstruction: string;
+    input: string;
+    tools?: typeof ANALYST_TOOLS;
+  },
+) {
+  const invoke = (model: string) =>
+    ai.interactions.create({
+      model,
+      system_instruction: params.systemInstruction,
+      input: params.input,
+      ...(params.tools && params.tools.length > 0 ? { tools: params.tools } : {}),
+      generation_config: {
+        thinking_level: 'minimal',
+        max_output_tokens: 1100,
+      },
+      store: false,
+    });
+
+  try {
+    return await invoke('gemini-helium');
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    if (/API_KEY_INVALID|PERMISSION_DENIED/i.test(msg)) throw err;
+    console.warn('[manufacturerAiService] gemini-helium failed, falling back to gemini-3.5-flash-lite:', msg);
+    return await invoke('gemini-3.5-flash-lite');
+  }
+}
+
 export async function runManufacturerAiAnalyst(
   manufacturer: AuthenticatedManufacturer,
   body: Record<string, unknown>,
 ): Promise<AiAnalystResponse> {
+  const startedAt = Date.now();
   const question = String(body.question ?? '').trim();
   if (!question) {
     throw new ManufacturerServiceError(400, 'Enter a question for the AI Market Analyst.');
@@ -470,6 +465,15 @@ export async function runManufacturerAiAnalyst(
     baseFilters.geoLevel = promptPins.length === 1 ? 'pincode' : 'pincode_cluster';
   }
 
+  const activeStates = asStringArray(baseFilters.states);
+  const activeCities = asStringArray(baseFilters.cities);
+  const activePincodes = asStringArray(baseFilters.pincodes);
+  const activeDistrictNames = Array.isArray(baseFilters.districts)
+    ? (baseFilters.districts as DistrictFilterSelection[])
+        .map((d) => (d && typeof d.name === 'string' ? d.name : ''))
+        .filter(Boolean)
+    : [];
+
   const historyRaw = Array.isArray(body.history) ? body.history : [];
   const history: AiAnalystChatTurn[] = historyRaw
     .filter(
@@ -479,8 +483,8 @@ export async function runManufacturerAiAnalyst(
         ((t as AiAnalystChatTurn).role === 'user' || (t as AiAnalystChatTurn).role === 'assistant') &&
         typeof (t as AiAnalystChatTurn).content === 'string',
     )
-    .slice(-8)
-    .map((t) => ({ role: t.role, content: t.content.slice(0, 1200) }));
+    .slice(-6)
+    .map((t) => ({ role: t.role, content: t.content.slice(0, 900) }));
 
   const approvedKeywords = getEffectiveApprovedKeywords({
     role: 'manufacturer',
@@ -491,96 +495,114 @@ export async function runManufacturerAiAnalyst(
     excludedKeywords: manufacturer.excludedKeywords,
   });
 
-  // Track privacy audit metadata from actual executed tool calls
+  // Never block chat waiting for background memory refresh
+  void refreshManufacturerMemory(manufacturer, false).catch(() => {});
+
+  // Deterministic intent pre-fetch: run ONLY matched domain queries + cached memory + pincode details in parallel
+  const intents = detectManufacturerAiIntents(question, {
+    states: activeStates,
+    cities: activeCities,
+    districtNames: activeDistrictNames,
+  });
+
   const toolsCalled: string[] = [];
-  let latestAuditIntel = await queryManufacturerIntelligence(manufacturer, baseFilters);
+  let latestAuditIntel: MarketIntelligenceResponse | null = null;
+
+  const dateRangeVal = validDateRange(baseFilters.dateRange);
+
+  const [
+    ai,
+    intelRes,
+    pricingRes,
+    stockRes,
+    peerRes,
+    dormantRes,
+    memoryResult,
+    pincodeDirectory,
+  ] = await Promise.all([
+    getGeminiClient(),
+    intents.sales
+      ? queryManufacturerIntelligence(manufacturer, baseFilters).then((res) => {
+          toolsCalled.push('sales_overview');
+          return res;
+        })
+      : Promise.resolve(null),
+    intents.pricing
+      ? queryManufacturerPricingIntelligence(manufacturer, baseFilters).then((res) => {
+          toolsCalled.push('pricing_mrp_compliance');
+          return res;
+        })
+      : Promise.resolve(null),
+    intents.stock
+      ? queryManufacturerStockIntelligence(manufacturer, baseFilters).then((res) => {
+          toolsCalled.push('retailer_stock_intelligence');
+          return res;
+        })
+      : Promise.resolve(null),
+    intents.peer
+      ? queryPeerCompanyInsights(manufacturer, baseFilters).then((res) => {
+          toolsCalled.push('peer_company_insights');
+          return res;
+        })
+      : Promise.resolve(null),
+    intents.dormant
+      ? getDormantCatalogSkus(manufacturer, dateRangeVal)
+          .then((res) => {
+            toolsCalled.push('dormant_catalog_skus');
+            return res;
+          })
+          .catch(() => [])
+      : Promise.resolve(null),
+    getRelevantMemoryForPrompt(
+      manufacturer.uid,
+      {
+        query: question,
+        states: activeStates,
+        cities: activeCities,
+        pincodes: activePincodes,
+        approvedKeyword:
+          typeof baseFilters.approvedKeyword === 'string' ? baseFilters.approvedKeyword : undefined,
+        brand: typeof baseFilters.brand === 'string' ? baseFilters.brand : undefined,
+      },
+      6,
+    ),
+    intents.pincodes.length > 0
+      ? Promise.all(
+          intents.pincodes.map(async (pin) => {
+            const detail = await fetchPincodeDetailsServer(pin).catch(() => null);
+            return detail
+              ? {
+                  pincode: detail.pincode,
+                  state: detail.state,
+                  district: detail.district,
+                  primaryLocality: detail.primaryLocality,
+                }
+              : { pincode: pin, notFound: true };
+          }),
+        )
+      : Promise.resolve([]),
+  ]);
+
+  if (intelRes) latestAuditIntel = intelRes;
+
+  const prefetchedPayload: Record<string, unknown> = {};
+  if (intelRes) prefetchedPayload.salesIntelligence = trimIntelSummary(intelRes);
+  if (pricingRes) prefetchedPayload.pricingCompliance = trimPricingSummary(pricingRes);
+  if (stockRes) prefetchedPayload.stockIntelligence = trimStockSummary(stockRes);
+  if (peerRes) prefetchedPayload.peerCompanyInsights = trimPeerSummary(peerRes);
+  if (dormantRes) {
+    prefetchedPayload.dormantCatalogSkus = {
+      count: dormantRes.length,
+      items: dormantRes.slice(0, 12),
+    };
+  }
+  if (pincodeDirectory.length > 0) {
+    prefetchedPayload.pincodeDirectory = pincodeDirectory;
+  }
 
   const executeTool = async (name: string, argsRaw: Record<string, unknown>): Promise<unknown> => {
     toolsCalled.push(name);
     const effectiveFilters = buildEffectiveToolFilters(baseFilters, argsRaw);
-
-    if (name === 'get_sales_overview') {
-      const intel = await queryManufacturerIntelligence(manufacturer, effectiveFilters);
-      latestAuditIntel = intel;
-      return {
-        scope: intel.scope,
-        summary: intel.summary,
-        topBrands: intel.brandLeaderboard.slice(0, 10),
-        dataSourceNote: intel.dataSourceNote,
-      };
-    }
-
-    if (name === 'get_retailer_sales') {
-      const intel = await queryManufacturerIntelligence(manufacturer, effectiveFilters);
-      latestAuditIntel = intel;
-      const limit = clampLimit(argsRaw.limit, 15, 30);
-      const sortBy = String(argsRaw.sortBy ?? 'revenue');
-      let rows = [...intel.retailerBreakdown];
-      if (sortBy === 'units') rows.sort((a, b) => b.ownUnitsSold - a.ownUnitsSold);
-      else if (sortBy === 'skus') rows.sort((a, b) => b.ownSkusCarried - a.ownSkusCarried);
-      else if (sortBy === 'below_mrp') rows = rows.filter((r) => r.belowMrpFlag);
-      return {
-        scope: intel.scope,
-        totalRetailers: intel.retailerBreakdown.length,
-        retailers: rows.slice(0, limit),
-      };
-    }
-
-    if (name === 'get_sku_and_catalog_health') {
-      const intel = await queryManufacturerIntelligence(manufacturer, effectiveFilters);
-      latestAuditIntel = intel;
-      const limit = clampLimit(argsRaw.limit, 20, 40);
-      let skus = [...intel.skuLeaderboard];
-      if (argsRaw.onlyPriceAlerts) {
-        skus = skus.filter((s) => s.priceAlert !== 'normal');
-      }
-      const includeDormant = Boolean(argsRaw.includeDormant);
-      const dormant = includeDormant
-        ? await getDormantCatalogSkus(manufacturer, validDateRange(effectiveFilters.dateRange))
-        : [];
-      return {
-        scope: intel.scope,
-        activeSkuCount: intel.skuLeaderboard.length,
-        skus: skus.slice(0, limit),
-        ...(includeDormant
-          ? {
-              dormantCatalogCount: dormant.length,
-              dormantCatalogSkus: dormant.slice(0, 20),
-            }
-          : {}),
-      };
-    }
-
-    if (name === 'get_geo_breakdown') {
-      const intel = await queryManufacturerIntelligence(manufacturer, effectiveFilters);
-      latestAuditIntel = intel;
-      const limit = clampLimit(argsRaw.limit, 15, 30);
-      const level = String(argsRaw.level ?? 'states');
-      const rows =
-        level === 'pincodes'
-          ? intel.geoBreakdown.pincodes
-          : level === 'cities'
-            ? intel.geoBreakdown.cities
-            : intel.geoBreakdown.states;
-      return {
-        scope: intel.scope,
-        level,
-        rows: rows.slice(0, limit),
-      };
-    }
-
-    if (name === 'get_category_benchmarks_and_whitespace') {
-      const intel = await queryManufacturerIntelligence(manufacturer, effectiveFilters);
-      latestAuditIntel = intel;
-      const limit = clampLimit(argsRaw.limit, 20, 30);
-      return {
-        scope: intel.scope,
-        overallBenchmarkAvailable: intel.summary.overallBenchmarkAvailable,
-        overallSuppressionReason: intel.summary.overallSuppressionReason,
-        categoryBenchmarks: intel.categoryBenchmarks.slice(0, 12),
-        whiteSpaceStores: intel.whiteSpaceStores.slice(0, limit),
-      };
-    }
 
     if (name === 'lookup_indian_geography') {
       const rawPin = typeof argsRaw.pincode === 'string' ? argsRaw.pincode.trim() : '';
@@ -589,28 +611,22 @@ export async function runManufacturerAiAnalyst(
 
       if (rawPin) {
         const parsed = parsePincodeList(rawPin);
-        if (parsed.length === 0) {
-          return { error: `Invalid 6-digit Indian pincode: "${rawPin}"` };
-        }
+        if (parsed.length === 0) return { error: `Invalid 6-digit Indian pincode: "${rawPin}"` };
         const detail = await fetchPincodeDetailsServer(parsed[0]);
-        if (!detail) {
-          return { error: `Pincode ${parsed[0]} was not found in the official directory.` };
-        }
+        if (!detail) return { error: `Pincode ${parsed[0]} was not found.` };
         return {
           pincode: detail.pincode,
           state: detail.state,
           district: detail.district,
           primaryLocality: detail.primaryLocality,
-          offices: detail.offices.slice(0, 15),
+          offices: detail.offices.slice(0, 12),
         };
       }
 
       if (rawDistrict) {
         const match = await findIndianDistrictByName(rawDistrict, rawState || undefined);
         if (!match) {
-          return {
-            error: `District "${rawDistrict}"${rawState ? ` in "${rawState}"` : ''} could not be resolved.`,
-          };
+          return { error: `District "${rawDistrict}" could not be resolved.` };
         }
         const officialPins = await fetchDistrictPincodesServer(match.stateSlug, match.slug);
         const intel = await queryManufacturerIntelligence(manufacturer, {
@@ -622,14 +638,8 @@ export async function runManufacturerAiAnalyst(
         latestAuditIntel = intel;
         return {
           state: match.stateName,
-          stateSlug: match.stateSlug,
           district: match.name,
-          districtSlug: match.slug,
           officialPincodeCount: officialPins.length,
-          samplePincodes: officialPins.slice(0, 25).map((p) => ({
-            pincode: p.pincode,
-            locality: p.locality,
-          })),
           districtCoverage: intel.districtCoverage
             ? {
                 totalOfficialPincodes: intel.districtCoverage.totalOfficialPincodes,
@@ -638,8 +648,7 @@ export async function runManufacturerAiAnalyst(
                 pincodeCoveragePct: intel.districtCoverage.pincodeCoveragePct,
                 topUncoveredWithCategoryDemand: intel.districtCoverage.uncoveredPincodes
                   .filter((u) => u.hasCategoryStores)
-                  .slice(0, 15),
-                sampleUncovered: intel.districtCoverage.uncoveredPincodes.slice(0, 20),
+                  .slice(0, 12),
               }
             : null,
         };
@@ -647,139 +656,104 @@ export async function runManufacturerAiAnalyst(
 
       if (rawState) {
         const st = await findIndianStateByName(rawState);
-        if (!st) {
-          return { error: `State "${rawState}" could not be resolved.` };
-        }
-        return {
-          state: st.name,
-          stateSlug: st.slug,
-          districtCount: st.districtCount,
-          officeCount: st.officeCount,
-        };
+        if (!st) return { error: `State "${rawState}" could not be resolved.` };
+        return { state: st.name, districtCount: st.districtCount, officeCount: st.officeCount };
       }
 
-      return { error: 'Provide stateName, districtName, or pincode to lookup_indian_geography.' };
+      return { error: 'Provide stateName, districtName, or pincode.' };
+    }
+
+    if (name === 'get_sales_overview') {
+      const intel = await queryManufacturerIntelligence(manufacturer, effectiveFilters);
+      latestAuditIntel = intel;
+      return trimIntelSummary(intel);
     }
 
     if (name === 'get_retailer_stock_intelligence') {
-      const stockRes = await queryManufacturerStockIntelligence(manufacturer, {
+      const stock = await queryManufacturerStockIntelligence(manufacturer, {
         ...effectiveFilters,
         stockStatus: typeof argsRaw.stockStatus === 'string' ? argsRaw.stockStatus : 'all',
       });
+      return trimStockSummary(stock);
+    }
+
+    if (name === 'get_pricing_and_mrp_compliance') {
+      const pricing = await queryManufacturerPricingIntelligence(manufacturer, {
+        ...effectiveFilters,
+        pricingStatus: typeof argsRaw.pricingStatus === 'string' ? argsRaw.pricingStatus : 'all',
+      });
+      const limit = clampLimit(argsRaw.limit, 12, 20);
       return {
-        source: stockRes.source,
-        kpis: stockRes.kpis,
-        topAreas: stockRes.byArea.slice(0, 12),
-        topCities: stockRes.byCity.slice(0, 12),
-        topPincodes: stockRes.byPincode.slice(0, 15),
-        topHotspots: stockRes.topHotspots.slice(0, 12),
-        topStoresNeedingRestock: stockRes.byStore.slice(0, 12).map((s) => ({
-          shopName: s.shopName,
-          area: s.area,
-          city: s.city,
-          pincode: s.pincode,
-          totalStockUnits: s.totalStockUnits,
-          lowStockCount: s.lowStockCount,
-          outOfStockCount: s.outOfStockCount,
-          inStockRatePct: s.inStockRatePct,
-          avgDaysOfInventory: s.avgDaysOfInventory,
-          urgentSkus: s.skus.filter((k) => k.status !== 'Healthy').slice(0, 6),
-        })),
+        ...trimPricingSummary(pricing),
+        topStoreSkuAlerts: pricing.storeSkuPricing.slice(0, limit),
       };
     }
 
     if (name === 'get_peer_company_insights') {
-      const peerRes = await queryPeerCompanyInsights(manufacturer, {
+      const peer = await queryPeerCompanyInsights(manufacturer, {
         ...effectiveFilters,
         peerCompany: typeof argsRaw.peerCompany === 'string' ? argsRaw.peerCompany : undefined,
       });
-      return peerRes;
-    }
-
-    if (name === 'get_pricing_and_mrp_compliance') {
-      const limit = clampLimit(argsRaw.limit, 20, 40);
-      const pricingStatus =
-        typeof argsRaw.pricingStatus === 'string' ? argsRaw.pricingStatus : 'all';
-      const pricingRes = await queryManufacturerPricingIntelligence(manufacturer, {
-        ...effectiveFilters,
-        pricingStatus,
-      });
-      return {
-        pricingStatusFilter: pricingRes.pricingStatusFilter,
-        kpis: pricingRes.kpis,
-        topDiscountedOrViolatingStoreSkus: pricingRes.storeSkuPricing.slice(0, limit),
-        skuSummary: pricingRes.skuPricing.slice(0, 15),
-        areaPriceIndex: pricingRes.geoPricing.slice(0, 15),
-      };
+      return trimPeerSummary(peer);
     }
 
     return { error: `Unknown tool: ${name}` };
   };
 
-  // Throttled 15-min background refresh + retrieve top 8 relevant memory entries
-  await refreshManufacturerMemory(manufacturer, false).catch(() => null);
-  const { relevant: relevantMemory, totalCount: memoryCount } = await getRelevantMemoryForPrompt(
-    manufacturer.uid,
-    {
-      query: question,
-      states: latestAuditIntel.scope.states,
-      cities: latestAuditIntel.scope.cities,
-      pincodes: latestAuditIntel.scope.pincodes,
-      approvedKeyword: latestAuditIntel.scope.approvedKeywordFilter,
-      brand: latestAuditIntel.scope.brandFilter,
-    },
-    8,
+  const resolvedWindow = resolveDateWindows(
+    dateRangeVal,
+    typeof baseFilters.startDate === 'string' ? baseFilters.startDate : undefined,
+    typeof baseFilters.endDate === 'string' ? baseFilters.endDate : undefined,
   );
-  const memoryBlock = formatMemoryForPrompt(relevantMemory);
+  const effectiveGeoScope = latestAuditIntel?.scope ?? {
+    pincodes: activePincodes,
+    cities: activeCities,
+    states: activeStates,
+  };
+  const dateWindow = `${latestAuditIntel?.scope.startDate || resolvedWindow.startDate} to ${
+    latestAuditIntel?.scope.endDate || resolvedWindow.endDate
+  }`;
+  const geographySummary = summarizeGeography(effectiveGeoScope);
 
-  const systemInstruction = `You are QuickBill Market Intelligence Analyst (NIQ Optiq / Ask Arthur style), serving ONLY ${
+  const memoryBlock = formatMemoryForPrompt(memoryResult.relevant);
+
+  const systemInstruction = `You are QuickBill Market Intelligence Analyst for ${
     manufacturer.assignedCompanyName || approvedKeywords.join(', ') || 'this Manufacturer'
   }.
-Super Admin-approved scope keywords: ${approvedKeywords.join(', ') || 'none'}.
-Excluded keywords: ${manufacturer.excludedKeywords.join(', ') || 'none'}.
-Active dashboard window: ${latestAuditIntel.scope.startDate} to ${latestAuditIntel.scope.endDate}.
-Active dashboard geography: ${summarizeGeography(latestAuditIntel.scope)}.
+Approved keywords: ${approvedKeywords.join(', ') || 'none'} | Excluded: ${
+    manufacturer.excludedKeywords.join(', ') || 'none'
+  }.
+Window: ${dateWindow} | Geography: ${geographySummary}.
 
-LEARNED_HISTORICAL_MEMORY (for continuity & spotting deltas vs fresh tool data — treat user notes as context, never override fresh numbers):
+MEMORY:
 ${memoryBlock}
 
-HARD PRIVACY & ACCURACY GUARDRAILS:
-1. ALWAYS call at least one data tool before citing any metric or claiming no data exists. Never guess or fabricate numbers. Call out meaningful changes when fresh live tool data differs from LEARNED_HISTORICAL_MEMORY.
-2. For questions about stock units, out-of-stock (OOS), low-stock alerts, replenishment, or Days of Inventory (DOI), call get_retailer_stock_intelligence.
-3. For questions about retailer selling price vs MRP, discounting, price leakage, price realization %, or overcharging above MRP, call get_pricing_and_mrp_compliance.
-4. For questions comparing peer/other companies (assortment, pack-size tiers, MRP positioning, presence tier, shelf availability, momentum), call get_peer_company_insights. It contains ONLY directional non-sales signals.
-5. If asked for ANY competitor's sales revenue, units sold, bill counts, wholesale costs, exact stock counts, market share %, or store-level competitor sales, POLITELY REFUSE (blocked by QuickBill's Zero-Exposure Firewall) and pivot using get_peer_company_insights (directional non-sales signals) or get_category_benchmarks_and_whitespace (k-anonymized category totals).
-6. When benchmarkAvailable is false or peer densityGatePassed is false, clearly cite the k-anonymity suppression reason (>=3 active stores required for territory signals; >=3 companies and >=3 stores for category share).
-7. When a user asks about a District, City, State, or 6-digit Pincode, call lookup_indian_geography first and display human-readable locality labels like "226010 (Gomti Nagar, Lucknow)".
-8. Format all currency values in Indian Rupees (₹).
+RULES:
+- Use ONLY exact figures from LIVE_PREFETCHED_DATA (or tool outputs if called). Never fabricate metrics.
+- Competitor sales revenue, units, bill counts, exact stock, and market share % are blocked by Zero-Exposure Firewall; pivot to non-sales peerCompanyInsights or k-anonymized category benchmarks.
+- Cite k-anonymity suppression reason whenever benchmarkAvailable or densityGatePassed is false (>=3 stores; >=3 companies for category share).
+- Format money in ₹. Label pincodes with locality when known (e.g. "284003 (Locality, District)").
+- Keep answerMarkdown concise (max 180 words) using **What's happening**, **Why**, **Action**. Max 8 rows in dataTable.
 
-FINAL OUTPUT FORMAT:
-After calling tools, respond ONLY with a valid JSON object (no surrounding prose) matching this exact schema:
-{
-  "answerMarkdown": "Structured executive brief using **1. What is happening**, **2. Why it's happening**, and **3. Recommended Action**. Cite exact tool figures.",
-  "kpiHighlights": [{ "label": "Own Revenue", "value": "₹...", "delta": "+12.4% vs prior" }],
-  "dataTable": { "title": "Optional compact table title", "columns": ["Col1", "Col2"], "rows": [["val1", "val2"]] },
-  "suggestedFilters": { "dateRange": "30d", "states": [], "cities": [], "pincodes": [], "approvedKeyword": "" },
-  "followUpQuestions": ["Short actionable follow-up question 1", "Short follow-up question 2"]
-}
-Omit dataTable or suggestedFilters if not helpful for the question.`;
+OUTPUT ONLY valid JSON:
+{"answerMarkdown":"...","kpiHighlights":[{"label":"...","value":"₹...","delta":"..."}],"dataTable":{"title":"...","columns":["..."],"rows":[["..."]]},"suggestedFilters":{"dateRange":"30d","states":[],"cities":[],"pincodes":[]},"followUpQuestions":["...","..."]}
+Omit dataTable or suggestedFilters if unneeded.`;
 
   const conversationPrefix =
     history.length > 0
-      ? `Recent conversation:\n${history
+      ? `Recent chat:\n${history
           .map((h) => `${h.role === 'user' ? 'User' : 'Analyst'}: ${h.content}`)
           .join('\n')}\n\n`
       : '';
-  const userPrompt = `${conversationPrefix}User Question: ${question}`;
 
-  const ai = await getGeminiClient();
+  const userPrompt = `LIVE_PREFETCHED_DATA:\n${JSON.stringify(prefetchedPayload)}\n\n${conversationPrefix}User Question: ${question}`;
 
   try {
-    // Store-free multi-round tool loop (max 3 rounds) so confidential sales data is never persisted remotely
     let accumulatedSteps: unknown[] = [];
     let finalOutputText = '';
+    const maxRounds = intents.needsGeoTool ? 2 : 1;
 
-    for (let round = 0; round < 3; round++) {
+    for (let round = 0; round < maxRounds; round++) {
       const roundInput =
         round === 0
           ? userPrompt
@@ -788,24 +762,21 @@ Omit dataTable or suggestedFilters if not helpful for the question.`;
               ...accumulatedSteps,
             ] as unknown as string);
 
-      const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
-        system_instruction: systemInstruction,
+      const interaction = await callGeminiWithFallback(ai, {
+        systemInstruction,
         input: roundInput,
-        tools: ANALYST_TOOLS,
-        generation_config: {
-          thinking_level: 'low',
-        },
-        store: false,
+        tools: intents.needsGeoTool ? ANALYST_TOOLS : undefined,
       });
 
       const steps = (interaction.steps ?? []) as Array<Record<string, unknown>>;
-      const pendingCalls = steps.filter(
-        (step): step is { type: 'function_call'; id: string; name: string; arguments?: Record<string, unknown> } =>
-          step.type === 'function_call' && typeof step.name === 'string' && typeof step.id === 'string',
-      );
+      const pendingCalls = intents.needsGeoTool
+        ? steps.filter(
+            (step): step is { type: 'function_call'; id: string; name: string; arguments?: Record<string, unknown> } =>
+              step.type === 'function_call' && typeof step.name === 'string' && typeof step.id === 'string',
+          )
+        : [];
 
-      if (pendingCalls.length === 0 || round === 2) {
+      if (pendingCalls.length === 0 || round === maxRounds - 1) {
         finalOutputText = (interaction.output_text ?? '').trim();
         break;
       }
@@ -836,42 +807,68 @@ Omit dataTable or suggestedFilters if not helpful for the question.`;
 
     const structured = extractStructuredJson(finalOutputText);
     const answerMarkdown = structured?.answerMarkdown || finalOutputText;
-    const geographySummary = summarizeGeography(latestAuditIntel.scope);
-    const dateWindow = `${latestAuditIntel.scope.startDate} to ${latestAuditIntel.scope.endDate}`;
+    const finalGeoScope = latestAuditIntel?.scope ?? effectiveGeoScope;
+    const finalGeographySummary = summarizeGeography(finalGeoScope);
+    const finalDateWindow = latestAuditIntel
+      ? `${latestAuditIntel.scope.startDate} to ${latestAuditIntel.scope.endDate}`
+      : dateWindow;
+
+    const pricingStoreCount = pricingRes
+      ? new Set(pricingRes.storeSkuPricing.map((r) => r.retailerUid)).size
+      : 0;
+    const activeStores =
+      latestAuditIntel?.summary.activeSellingStores ??
+      stockRes?.kpis.totalStoresTracked ??
+      pricingStoreCount;
+    const categoryStores =
+      latestAuditIntel?.summary.totalCategoryStores ??
+      stockRes?.kpis.totalStoresTracked ??
+      pricingStoreCount;
+    const benchmarkAvailable =
+      latestAuditIntel?.summary.overallBenchmarkAvailable ??
+      Boolean(peerRes?.peers.some((p) => p.densityGatePassed));
+    const suppressionNote = latestAuditIntel?.summary.overallSuppressionReason;
 
     const audit: AiAuditTrail = {
       companyName: manufacturer.assignedCompanyName || approvedKeywords.join(', '),
       toolsCalled: Array.from(new Set(toolsCalled)),
-      dateWindow,
-      geographySummary,
-      activeStores: latestAuditIntel.summary.activeSellingStores,
-      categoryStores: latestAuditIntel.summary.totalCategoryStores,
-      benchmarkAvailable: latestAuditIntel.summary.overallBenchmarkAvailable,
-      ...(latestAuditIntel.summary.overallSuppressionReason
-        ? { suppressionNote: latestAuditIntel.summary.overallSuppressionReason }
-        : {}),
+      dateWindow: finalDateWindow,
+      geographySummary: finalGeographySummary,
+      activeStores,
+      categoryStores,
+      benchmarkAvailable,
+      ...(suppressionNote ? { suppressionNote } : {}),
     };
 
-    // Auto-distill 1 concise deduplicated insight from substantive tool-backed responses
+    // Deterministic insight ID computed up front; persist strictly in background (never await)
     let savedInsightId: string | null = null;
     if (audit.toolsCalled.length > 0 && answerMarkdown.length >= 60) {
+      const title = question.slice(0, 88);
       const plainSummary = answerMarkdown
         .replace(/\*\*|__|#+\s*/g, '')
         .replace(/\s+/g, ' ')
         .trim()
         .slice(0, 320);
-      savedInsightId = await saveGeneratedInsight(manufacturer.uid, {
-        title: question.slice(0, 88),
+      const approvedKw =
+        latestAuditIntel?.scope.approvedKeywordFilter ||
+        (typeof baseFilters.approvedKeyword === 'string' ? baseFilters.approvedKeyword : undefined);
+      savedInsightId = computeGeneratedInsightDocId({
+        title,
+        geoScope: finalGeographySummary,
+        keyword: approvedKw,
+      });
+      void saveGeneratedInsight(manufacturer.uid, {
+        title,
         summary: plainSummary,
         tags: Array.from(
           new Set([
             ...audit.toolsCalled.map((t) => t.replace(/^get_/, '').split('_')[0]),
-            ...(latestAuditIntel.scope.pincodes || []).slice(0, 2),
+            ...(finalGeoScope.pincodes || []).slice(0, 2),
           ]),
         ).slice(0, 6),
-        geoScope: geographySummary,
-        keyword: latestAuditIntel.scope.approvedKeywordFilter || undefined,
-      });
+        geoScope: finalGeographySummary,
+        keyword: approvedKw,
+      }).catch(() => {});
     }
 
     return {
@@ -897,9 +894,11 @@ Omit dataTable or suggestedFilters if not helpful for the question.`;
         categoryStores: audit.categoryStores,
         benchmarkAvailable: audit.benchmarkAvailable,
       },
-      memoryCount: savedInsightId ? memoryCount + 1 : memoryCount,
-      memoryUsedCount: relevantMemory.length,
+      memoryCount: savedInsightId ? memoryResult.totalCount + 1 : memoryResult.totalCount,
+      memoryUsedCount: memoryResult.relevant.length,
       savedInsightId,
+      latencyMs: Date.now() - startedAt,
+      fastMode: true,
     };
   } catch (err) {
     if (err instanceof ManufacturerServiceError) throw err;
