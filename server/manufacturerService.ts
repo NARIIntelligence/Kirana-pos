@@ -1,6 +1,5 @@
-import { FieldValue, getFirestore, type Firestore, type QueryDocumentSnapshot } from 'firebase-admin/firestore';
+import { getFirestore, type Firestore, type QueryDocumentSnapshot } from 'firebase-admin/firestore';
 import { getAdminApp, getFirebaseAppletConfig, type AuthenticatedManufacturer } from './authGuard.ts';
-import { invalidateGlobalCatalogBundleCache } from './catalogBundleService.ts';
 import { KeyedTtlCache, sharedProductImageCache, TtlCache } from './ttlCache.ts';
 import { stableFilterCacheKey } from '../src/utils/aiIntent.ts';
 import { stripDiacritics } from '../src/utils/companyExtractor.ts';
@@ -63,7 +62,16 @@ import {
   decideManufacturerImageMutation,
   sanitizeManufacturerCatalogProduct,
 } from '../src/utils/manufacturerImageMask.ts';
-import { FIELD_LIMITS } from '../src/types/models.ts';
+import {
+  FIELD_LIMITS,
+  type CatalogApprovalImageAction,
+  type ProposedGlobalProduct,
+} from '../src/types/models.ts';
+import {
+  submitManufacturerBulkProposals,
+  submitManufacturerCatalogProposal,
+  type ManufacturerProposalInput,
+} from './catalogApprovalService.ts';
 
 export class ManufacturerServiceError extends Error {
   status: number;
@@ -219,32 +227,6 @@ async function readCatalogMetaVersion(db: Firestore): Promise<{ version: number;
     };
   } catch {
     return { version: 0, updatedAtMs: 0 };
-  }
-}
-
-async function bumpServerCatalogMeta(
-  db: Firestore,
-  lastAction: string,
-  email: string,
-): Promise<void> {
-  try {
-    invalidateGlobalCatalogBundleCache();
-    await db
-      .collection('site_config')
-      .doc('catalog_meta')
-      .set(
-        {
-          version: FieldValue.increment(1),
-          updatedAtMs: Date.now(),
-          updatedAt: FieldValue.serverTimestamp(),
-          lastAction: clamp(lastAction, 120),
-          updatedByRole: 'manufacturer',
-          updatedByEmail: clamp(email, 254),
-        },
-        { merge: true },
-      );
-  } catch {
-    // Non-fatal metadata bump
   }
 }
 
@@ -529,11 +511,40 @@ export async function listManufacturerCatalog(
   }
 }
 
-function buildValidatedManufacturerProductPayload(
+function snapshotFromServerProd(
+  existingProd?: ServerGlobalProduct,
+): Partial<ProposedGlobalProduct> | null {
+  if (!existingProd) return null;
+  return {
+    barcode: existingProd.barcode,
+    name: existingProd.name,
+    brand: existingProd.brand,
+    ...(existingProd.companyName ? { companyName: existingProd.companyName } : {}),
+    category: existingProd.category,
+    ...(existingProd.subCategory ? { subCategory: existingProd.subCategory } : {}),
+    mrp: existingProd.mrp,
+    basePrice: existingProd.basePrice,
+    mfgDate: existingProd.mfgDate,
+    expiryDate: existingProd.expiryDate,
+    unit: existingProd.unit,
+    ...(existingProd.variantLabel ? { variantLabel: existingProd.variantLabel } : {}),
+    ...(existingProd.shelfLife ? { shelfLife: existingProd.shelfLife } : {}),
+    ...(existingProd.description ? { description: existingProd.description } : {}),
+    ...(existingProd.imageUrl ? { imageUrl: existingProd.imageUrl } : {}),
+    ...(existingProd.images ? { images: existingProd.images } : {}),
+  };
+}
+
+function buildValidatedManufacturerProposal(
   raw: Record<string, unknown>,
   manufacturer: AuthenticatedManufacturer,
   existingProd?: ServerGlobalProduct,
-): { barcode: string; payload: Record<string, unknown>; matchedKeyword: string } {
+): {
+  barcode: string;
+  proposedProduct: ProposedGlobalProduct;
+  imageAction: CatalogApprovalImageAction;
+  matchedKeyword: string;
+} {
   const barcode = sanitizeBarcode(String(raw.barcode ?? ''));
   if (!barcode || barcode.length > FIELD_LIMITS.BARCODE_MAX || !FIELD_LIMITS.BARCODE_REGEX.test(barcode)) {
     throw new ManufacturerServiceError(400, `Invalid barcode "${barcode || '(empty)'}".`);
@@ -549,7 +560,10 @@ function buildValidatedManufacturerProductPayload(
   const unit = clamp(raw.unit || 'pcs', FIELD_LIMITS.UNIT_MAX) || 'pcs';
   const variantLabel = clamp(raw.variantLabel, FIELD_LIMITS.VARIANT_LABEL_MAX);
 
-  const rawAttrs = raw.attributes && typeof raw.attributes === 'object' ? sanitizeProductAttributes(raw.attributes as Record<string, string>) : undefined;
+  const rawAttrs =
+    raw.attributes && typeof raw.attributes === 'object'
+      ? sanitizeProductAttributes(raw.attributes as Record<string, string>)
+      : undefined;
 
   const match = matchesApprovedKeywords(
     { name, brand, companyName, variantLabel, attributes: rawAttrs },
@@ -562,7 +576,7 @@ function buildValidatedManufacturerProductPayload(
     );
   }
 
-  const payload: Record<string, unknown> = {
+  const proposedProduct: ProposedGlobalProduct = {
     barcode,
     name,
     brand,
@@ -579,8 +593,6 @@ function buildValidatedManufacturerProductPayload(
     ...(raw.shelfLife ? { shelfLife: clamp(raw.shelfLife, FIELD_LIMITS.SHELF_LIFE_MAX) } : {}),
     ...(raw.description ? { description: clamp(raw.description, FIELD_LIMITS.DESCRIPTION_MAX) } : {}),
     source: raw.source === 'excel' ? 'excel' : 'manual',
-    lastUpdatedByRole: 'manufacturer',
-    updatedAt: FieldValue.serverTimestamp(),
   };
 
   const imageDecision = decideManufacturerImageMutation({
@@ -590,12 +602,10 @@ function buildValidatedManufacturerProductPayload(
     existingImages: existingProd?.images,
     sanitizeHttps: sanitizeHttpsUrl,
   });
-  if (imageDecision.action === 'remove') {
-    payload.imageUrl = FieldValue.delete();
-    payload.images = FieldValue.delete();
-  } else if (imageDecision.action === 'replace') {
-    payload.imageUrl = imageDecision.imageUrl;
-    payload.images = imageDecision.images;
+
+  if (imageDecision.action === 'replace') {
+    proposedProduct.imageUrl = imageDecision.imageUrl;
+    proposedProduct.images = imageDecision.images;
   }
 
   if (Array.isArray(raw.highlights)) {
@@ -603,20 +613,31 @@ function buildValidatedManufacturerProductPayload(
       .map((h) => clamp(h, FIELD_LIMITS.HIGHLIGHT_MAX))
       .filter(Boolean)
       .slice(0, FIELD_LIMITS.MAX_HIGHLIGHTS);
-    if (highlights.length > 0) payload.highlights = highlights;
+    if (highlights.length > 0) proposedProduct.highlights = highlights;
   }
 
   if (rawAttrs && Object.keys(rawAttrs).length > 0) {
-    payload.attributes = rawAttrs;
+    proposedProduct.attributes = rawAttrs;
   }
 
-  return { barcode, payload, matchedKeyword: match.matchedKeyword || brand || companyName };
+  return {
+    barcode,
+    proposedProduct,
+    imageAction: imageDecision.action === 'preserve' ? 'keep' : imageDecision.action,
+    matchedKeyword: match.matchedKeyword || brand || companyName,
+  };
 }
 
 export async function saveManufacturerCatalogItem(
   manufacturer: AuthenticatedManufacturer,
   rawBody: Record<string, unknown>,
-): Promise<{ item: ManufacturerCatalogItem }> {
+): Promise<{
+  status: 'pending_approval';
+  proposalId: string;
+  actionType: 'create' | 'update';
+  barcode: string;
+  message: string;
+}> {
   const db = getAdminDb();
   const profile = toScopeProfile(manufacturer);
   const rawBarcode = sanitizeBarcode(String(rawBody.barcode ?? ''));
@@ -638,29 +659,35 @@ export async function saveManufacturerCatalogItem(
       }
     }
 
-    const { barcode, payload, matchedKeyword } = buildValidatedManufacturerProductPayload(
-      rawBody,
-      manufacturer,
-      existingProd,
-    );
+    const { barcode, proposedProduct, imageAction, matchedKeyword } =
+      buildValidatedManufacturerProposal(rawBody, manufacturer, existingProd);
 
-    await docRef.set(payload, { merge: true });
-    invalidateGlobalProductsCache(barcode);
-    await bumpServerCatalogMeta(db, `manufacturer_save:${barcode}`, manufacturer.email);
-
-    const savedSnap = await docRef.get();
-    const savedProd = mapDocToServerProduct(barcode, (savedSnap.data() ?? {}) as Record<string, unknown>);
-    return sanitizeResponseTimestamps({
-      item: sanitizeManufacturerCatalogProduct({ ...savedProd, matchedKeyword }),
+    const submitted = await submitManufacturerCatalogProposal({
+      manufacturerUid: manufacturer.uid,
+      manufacturerEmail: manufacturer.email,
+      submittedByCompany: manufacturer.assignedCompanyName || proposedProduct.companyName || proposedProduct.brand,
+      matchedKeyword,
+      barcode,
+      proposedProduct,
+      imageAction,
+      currentGlobal: snapshotFromServerProd(existingProd),
     });
+
+    return {
+      status: 'pending_approval',
+      proposalId: submitted.proposalId,
+      actionType: submitted.actionType,
+      barcode,
+      message: 'Submitted for Super Admin approval before syncing to Global Inventory.',
+    };
   } catch (err) {
     if (err instanceof ManufacturerServiceError) throw err;
     if (isPermissionDeniedError(err)) {
-      throw new ManufacturerServiceError(403, 'Server lacks Firestore write permission for catalog updates.');
+      throw new ManufacturerServiceError(403, 'Server lacks Firestore write permission for catalog proposals.');
     }
     throw new ManufacturerServiceError(
       500,
-      err instanceof Error ? err.message : 'Failed to save product.',
+      err instanceof Error ? err.message : 'Failed to submit product for approval.',
     );
   }
 }
@@ -668,7 +695,13 @@ export async function saveManufacturerCatalogItem(
 export async function bulkSaveManufacturerCatalog(
   manufacturer: AuthenticatedManufacturer,
   rawBody: Record<string, unknown>,
-): Promise<{ savedCount: number; rejected: Array<{ barcode: string; reason: string }> }> {
+): Promise<{
+  status: 'pending_approval';
+  submittedCount: number;
+  savedCount: number;
+  rejected: Array<{ barcode: string; reason: string }>;
+  message: string;
+}> {
   const rows = Array.isArray(rawBody.items) ? rawBody.items : [];
   if (rows.length === 0) {
     throw new ManufacturerServiceError(400, 'No catalog rows provided.');
@@ -681,7 +714,7 @@ export async function bulkSaveManufacturerCatalog(
   const profile = toScopeProfile(manufacturer);
   const { map: existingMap } = await loadGlobalProductsMap(db, true);
 
-  const valid: Array<{ barcode: string; payload: Record<string, unknown> }> = [];
+  const valid: ManufacturerProposalInput[] = [];
   const rejected: Array<{ barcode: string; reason: string }> = [];
 
   for (const rawRow of rows) {
@@ -697,12 +730,22 @@ export async function bulkSaveManufacturerCatalog(
         });
         continue;
       }
-      const built = buildValidatedManufacturerProductPayload(
+      const built = buildValidatedManufacturerProposal(
         { ...row, source: 'excel' },
         manufacturer,
         existing,
       );
-      valid.push({ barcode: built.barcode, payload: built.payload });
+      valid.push({
+        manufacturerUid: manufacturer.uid,
+        manufacturerEmail: manufacturer.email,
+        submittedByCompany:
+          manufacturer.assignedCompanyName || built.proposedProduct.companyName || built.proposedProduct.brand,
+        matchedKeyword: built.matchedKeyword,
+        barcode: built.barcode,
+        proposedProduct: built.proposedProduct,
+        imageAction: built.imageAction,
+        currentGlobal: snapshotFromServerProd(existing),
+      });
     } catch (err) {
       rejected.push({
         barcode: String(row.barcode ?? '(empty)'),
@@ -711,30 +754,25 @@ export async function bulkSaveManufacturerCatalog(
     }
   }
 
-  let savedCount = 0;
   try {
-    for (let i = 0; i < valid.length; i += 350) {
-      const chunk = valid.slice(i, i + 350);
-      const batch = db.batch();
-      for (const entry of chunk) {
-        batch.set(db.collection('global_products').doc(entry.barcode), entry.payload, { merge: true });
-      }
-      await batch.commit();
-      savedCount += chunk.length;
-    }
-
-    if (savedCount > 0) {
-      invalidateGlobalProductsCache();
-      await bumpServerCatalogMeta(db, `manufacturer_bulk:${savedCount}`, manufacturer.email);
-    }
-    return { savedCount, rejected };
+    const { submittedCount } = await submitManufacturerBulkProposals(valid);
+    return {
+      status: 'pending_approval',
+      submittedCount,
+      savedCount: submittedCount,
+      rejected,
+      message:
+        submittedCount > 0
+          ? `${submittedCount} SKU(s) submitted for Super Admin approval before syncing to Global Inventory.`
+          : 'No valid SKUs were submitted for approval.',
+    };
   } catch (err) {
     if (isPermissionDeniedError(err)) {
-      throw new ManufacturerServiceError(403, 'Server lacks Firestore write permission for bulk catalog updates.');
+      throw new ManufacturerServiceError(403, 'Server lacks Firestore write permission for bulk catalog proposals.');
     }
     throw new ManufacturerServiceError(
       500,
-      err instanceof Error ? err.message : 'Bulk catalog save failed.',
+      err instanceof Error ? err.message : 'Bulk catalog submission failed.',
     );
   }
 }

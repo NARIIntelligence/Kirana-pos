@@ -58,7 +58,13 @@ import {
   sanitizeHttpsUrl,
   sanitizeImageList,
 } from '../utils/blinkitNormalizer';
-import { computeSalesTotals, computeWholesaleStockDeltas, computeWholesaleTotal } from '../utils/billing';
+import {
+  computeSalesTotals,
+  computeWholesaleStockDeltas,
+  computeWholesaleTotal,
+  isLooseProduct,
+  roundQty,
+} from '../utils/billing';
 import { clampText, round2, todayISO } from '../utils/format';
 import { GlobalProductInput, sanitizeBarcode } from '../utils/inventory';
 import { extractCompanyName } from '../utils/companyExtractor';
@@ -961,14 +967,20 @@ export async function deleteGlobalProduct(barcode: string): Promise<void> {
 export async function batchUpsertGlobalProducts(
   rows: (ExcelCatalogRow | GlobalProductInput)[],
   onProgress?: (committed: number, total: number) => void,
+  options?: {
+    skipCatalogMetaBump?: boolean;
+    onChunkCommitted?: (barcodes: string[]) => void;
+  },
 ): Promise<number> {
   let committed = 0;
   for (let i = 0; i < rows.length; i += MAX_BATCH_SIZE) {
     const chunk = rows.slice(i, i + MAX_BATCH_SIZE);
     const batch = writeBatch(db);
+    const chunkBarcodes: string[] = [];
     for (const row of chunk) {
       const barcode = sanitizeBarcode(row.barcode);
       if (!barcode) continue;
+      chunkBarcodes.push(barcode);
       batch.set(
         doc(db, 'global_products', barcode),
         {
@@ -980,13 +992,14 @@ export async function batchUpsertGlobalProducts(
     }
     try {
       await batch.commit();
-      committed += chunk.length;
+      committed += chunkBarcodes.length;
+      options?.onChunkCommitted?.(chunkBarcodes);
       onProgress?.(committed, rows.length);
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, 'global_products');
     }
   }
-  if (committed > 0) {
+  if (committed > 0 && !options?.skipCatalogMetaBump) {
     void bumpCatalogMeta(`admin_batch_upsert:${committed}`, 'super_admin');
   }
   return committed;
@@ -1126,7 +1139,7 @@ function upsertMarketStockToBatch(
   sellingPriceOverride?: number,
   lowStockThreshold = 5,
 ): void {
-  if (product.source === 'custom') return;
+  if (product.source === 'custom' || isLooseProduct(product)) return;
   const barcode = sanitizeBarcode(product.barcode);
   if (!barcode || !uid) return;
   const docId = `${uid}_${barcode}`.slice(0, 128);
@@ -1205,28 +1218,77 @@ export async function saveRetailerOverride(
   }
 }
 
+async function submitCustomCatalogContributionAsync(
+  product: Omit<CustomProduct, 'updatedAtMs'>,
+  barcode: string,
+): Promise<void> {
+  try {
+    const upper = barcode.toUpperCase();
+    if (
+      !barcode ||
+      barcode.length < 3 ||
+      upper.startsWith('LOOSE_') ||
+      upper.startsWith('ADHOC_') ||
+      isLooseProduct({ ...product, barcode })
+    ) {
+      return;
+    }
+    const token = await auth.currentUser?.getIdToken();
+    if (!token) return;
+    await fetch('/api/catalog/custom-contribution', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        barcode,
+        name: clampText(product.name, FIELD_LIMITS.NAME_MAX),
+        brand: clampText(product.brand, FIELD_LIMITS.BRAND_MAX),
+        category: clampText(product.category, FIELD_LIMITS.CATEGORY_MAX),
+        mrp: round2(Math.max(0, product.mrp)),
+        unit: clampText(product.unit || 'pcs', FIELD_LIMITS.UNIT_MAX) || 'pcs',
+        mfgDate: clampText(product.mfgDate, FIELD_LIMITS.DATE_MAX),
+        expiryDate: clampText(product.expiryDate, FIELD_LIMITS.DATE_MAX),
+      }),
+    });
+  } catch {
+    // Non-blocking best-effort consensus signal; never interrupts retailer custom save
+  }
+}
+
 export async function upsertCustomProduct(
   uid: string,
   product: Omit<CustomProduct, 'updatedAtMs'>,
 ): Promise<void> {
   const barcode = sanitizeBarcode(product.barcode);
   const path = `retailers/${uid}/custom_products/${barcode}`;
+  const isLoose = isLooseProduct({ ...product, barcode });
+  const resolvedItemKind = isLoose
+    ? 'loose'
+    : product.itemKind === 'standard'
+      ? 'standard'
+      : undefined;
   try {
     await setDoc(doc(db, 'retailers', uid, 'custom_products', barcode), {
       barcode,
       name: clampText(product.name, FIELD_LIMITS.NAME_MAX),
       brand: clampText(product.brand, FIELD_LIMITS.BRAND_MAX),
-      category: clampText(product.category, FIELD_LIMITS.CATEGORY_MAX),
+      category: clampText(product.category || (isLoose ? 'Loose' : ''), FIELD_LIMITS.CATEGORY_MAX),
       mrp: round2(Math.max(0, product.mrp)),
       sellingPrice: round2(Math.max(0, product.sellingPrice)),
       wholesaleCost: round2(Math.max(0, product.wholesaleCost)),
       mfgDate: clampText(product.mfgDate, FIELD_LIMITS.DATE_MAX),
       expiryDate: clampText(product.expiryDate, FIELD_LIMITS.DATE_MAX),
-      stockQty: round2(product.stockQty),
-      unit: clampText(product.unit || 'pcs', FIELD_LIMITS.UNIT_MAX) || 'pcs',
+      stockQty: roundQty(product.stockQty),
+      unit: clampText(product.unit || (isLoose ? 'kg' : 'pcs'), FIELD_LIMITS.UNIT_MAX) || (isLoose ? 'kg' : 'pcs'),
+      ...(resolvedItemKind ? { itemKind: resolvedItemKind } : {}),
       updatedAt: serverTimestamp(),
     });
     telemetryFlushQueue.clearQueuedStockBarcodes(uid, [barcode]);
+    if (!isLoose) {
+      void submitCustomCatalogContributionAsync(product, barcode);
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -1254,26 +1316,45 @@ export async function saveSalesBillWithStockDeduction(
   paymentMode: PaymentMode,
   catalog: Map<string, MergedProduct>,
   retailerMeta?: Pick<UserProfile, 'shopName' | 'shopCategory' | 'state' | 'city' | 'pincode'>,
+  customerPhone?: string,
 ): Promise<SalesBill> {
   if (items.length === 0) throw new Error('Add at least one item before saving the bill.');
   if (items.length > FIELD_LIMITS.MAX_ITEMS_PER_BILL) {
     throw new Error(`Maximum ${FIELD_LIMITS.MAX_ITEMS_PER_BILL} items allowed per bill.`);
   }
 
-  const sanitizedItems: SalesBillItem[] = items.map((item) => ({
-    barcode: sanitizeBarcode(item.barcode),
-    name: clampText(item.name, FIELD_LIMITS.NAME_MAX),
-    qty: round2(Math.max(0.01, item.qty)),
-    mrp: round2(Math.max(0, item.mrp)),
-    sellingPrice: round2(Math.max(0, item.sellingPrice)),
-    costPrice: round2(Math.max(0, item.costPrice)),
-    lineTotal: round2(Math.max(0, item.qty * item.sellingPrice)),
-  }));
+  const sanitizedItems: SalesBillItem[] = items.map((item) => {
+    const cleanBarcode = sanitizeBarcode(item.barcode);
+    const resolvedKind =
+      item.itemKind === 'loose' || cleanBarcode.toUpperCase().startsWith('LOOSE_')
+        ? 'loose'
+        : item.itemKind === 'standard'
+          ? 'standard'
+          : undefined;
+    const cleanQty = roundQty(Math.max(0.001, item.qty));
+    const cleanSellingPrice = round2(Math.max(0, item.sellingPrice));
+    const cleanUnit = clampText(item.unit || '', FIELD_LIMITS.UNIT_MAX);
+    return {
+      barcode: cleanBarcode,
+      name: clampText(item.name, FIELD_LIMITS.NAME_MAX),
+      qty: cleanQty,
+      mrp: round2(Math.max(0, item.mrp)),
+      sellingPrice: cleanSellingPrice,
+      costPrice: round2(Math.max(0, item.costPrice)),
+      lineTotal: round2(Math.max(0, cleanQty * cleanSellingPrice)),
+      ...(cleanUnit ? { unit: cleanUnit } : {}),
+      ...(item.isAdHoc ? { isAdHoc: true } : {}),
+      ...(resolvedKind ? { itemKind: resolvedKind } : {}),
+    };
+  });
+
+  const cleanCustomerPhone = clampText(customerPhone, 15).replace(/\D+/g, '').slice(-10);
 
   const totals = computeSalesTotals(sanitizedItems);
   const billRef = doc(collection(db, 'retailers', uid, 'sales_bills'));
 
   // Write ONLY the sales receipt immediately (1 write/bill, 0 pre-bill getDoc reads)
+  // NOTE: customerPhone stays strictly inside retailers/{uid}/sales_bills and is NEVER copied into market telemetry.
   try {
     await setDoc(billRef, {
       billNo: clampText(billNo, FIELD_LIMITS.BILL_NO_MAX),
@@ -1282,6 +1363,7 @@ export async function saveSalesBillWithStockDeduction(
       totalCost: totals.totalCost,
       profit: totals.profit,
       paymentMode,
+      ...(cleanCustomerPhone ? { customerPhone: cleanCustomerPhone } : {}),
       createdAt: serverTimestamp(),
     });
   } catch (error) {
@@ -1304,9 +1386,10 @@ export async function saveSalesBillWithStockDeduction(
   const state = clampText(resolveRetailerState(retailerMeta?.state, pincode), FIELD_LIMITS.STATE_MAX);
   const city = clampText(retailerMeta?.city || '', FIELD_LIMITS.CITY_MAX);
 
-  // Normalize companyName on global products before enqueueing so telemetry matches rules & analytics
+  // Normalize companyName on global products before enqueueing; strictly skip ad-hoc/loose items
   const enrichedCatalog = new Map<string, MergedProduct>();
   for (const line of sanitizedItems) {
+    if (line.isAdHoc) continue;
     const product = catalog.get(line.barcode);
     if (!product) continue;
     const companyName = clampText(
@@ -1356,6 +1439,7 @@ export async function saveSalesBillWithStockDeduction(
     totalCost: totals.totalCost,
     profit: totals.profit,
     paymentMode,
+    ...(cleanCustomerPhone ? { customerPhone: cleanCustomerPhone } : {}),
     createdAtMs: nowMs,
   };
 }
@@ -1416,7 +1500,7 @@ export async function flushTelemetryQueue(
           batch.set(
             doc(db, 'retailers', uid, 'custom_products', barcode),
             {
-              stockQty: round2(cp.stockQty),
+              stockQty: roundQty(cp.stockQty),
               sellingPrice: round2(Math.max(0, cp.sellingPrice)),
               wholesaleCost: round2(Math.max(0, cp.wholesaleCost)),
               updatedAt: serverTimestamp(),
@@ -1629,11 +1713,17 @@ export async function fetchRetailerCustomProductsDelta(
   const snap = await getDocs(q);
   return snap.docs.map((docSnap) => {
     const d = docSnap.data();
+    const barcode = String(d.barcode ?? docSnap.id);
+    const category = String(d.category ?? '');
+    const rawKind = d.itemKind === 'loose' || d.itemKind === 'standard' ? d.itemKind : undefined;
+    const itemKind = isLooseProduct({ barcode, category, itemKind: rawKind })
+      ? ('loose' as const)
+      : rawKind;
     return {
-      barcode: String(d.barcode ?? docSnap.id),
+      barcode,
       name: String(d.name ?? ''),
       brand: String(d.brand ?? ''),
-      category: String(d.category ?? ''),
+      category,
       mrp: Number(d.mrp ?? 0),
       sellingPrice: Number(d.sellingPrice ?? 0),
       wholesaleCost: Number(d.wholesaleCost ?? 0),
@@ -1641,6 +1731,7 @@ export async function fetchRetailerCustomProductsDelta(
       expiryDate: String(d.expiryDate ?? ''),
       stockQty: Number(d.stockQty ?? 0),
       unit: String(d.unit ?? 'pcs'),
+      ...(itemKind ? { itemKind } : {}),
       updatedAtMs: safeTimestampToMillis(d.updatedAt),
     };
   });
@@ -1667,6 +1758,10 @@ export async function fetchSalesBillsInRange(
   const snap = await getDocs(q);
   return snap.docs.map((docSnap) => {
     const d = docSnap.data();
+    const customerPhone =
+      typeof d.customerPhone === 'string' && d.customerPhone.trim()
+        ? d.customerPhone.trim()
+        : undefined;
     return {
       id: docSnap.id,
       billNo: String(d.billNo ?? ''),
@@ -1675,6 +1770,7 @@ export async function fetchSalesBillsInRange(
       totalCost: Number(d.totalCost ?? 0),
       profit: Number(d.profit ?? 0),
       paymentMode: (d.paymentMode as SalesBill['paymentMode']) || 'Cash',
+      ...(customerPhone ? { customerPhone } : {}),
       createdAtMs: safeTimestampToMillis(d.createdAt),
     };
   });

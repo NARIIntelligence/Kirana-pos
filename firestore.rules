@@ -380,7 +380,7 @@ service cloud.firestore {
 
     function isValidCustomProduct(data, barcode) {
       return data.keys().hasAll(['barcode', 'name', 'brand', 'category', 'mrp', 'sellingPrice', 'wholesaleCost', 'mfgDate', 'expiryDate', 'stockQty', 'unit', 'updatedAt'])
-        && data.keys().hasOnly(['barcode', 'name', 'brand', 'category', 'mrp', 'sellingPrice', 'wholesaleCost', 'mfgDate', 'expiryDate', 'stockQty', 'unit', 'updatedAt'])
+        && data.keys().hasOnly(['barcode', 'name', 'brand', 'category', 'mrp', 'sellingPrice', 'wholesaleCost', 'mfgDate', 'expiryDate', 'stockQty', 'unit', 'itemKind', 'updatedAt'])
         && data.barcode is string && data.barcode == barcode && isValidBarcodeId(data.barcode)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
         && data.brand is string && data.brand.size() <= 100
@@ -392,25 +392,29 @@ service cloud.firestore {
         && data.expiryDate is string && data.expiryDate.size() <= 32
         && (data.stockQty is int || data.stockQty is float)
         && data.unit is string && data.unit.size() <= 32
+        && (!('itemKind' in data) || (data.itemKind is string && data.itemKind in ['standard', 'loose']))
         && data.updatedAt is timestamp;
     }
 
     function isValidSalesBillItem(item) {
       return item is map
         && item.keys().hasAll(['barcode', 'name', 'qty', 'mrp', 'sellingPrice', 'costPrice', 'lineTotal'])
-        && item.keys().hasOnly(['barcode', 'name', 'qty', 'mrp', 'sellingPrice', 'costPrice', 'lineTotal'])
+        && item.keys().hasOnly(['barcode', 'name', 'qty', 'mrp', 'sellingPrice', 'costPrice', 'lineTotal', 'unit', 'isAdHoc', 'itemKind'])
         && item.barcode is string && item.barcode.size() >= 1 && item.barcode.size() <= 64
         && item.name is string && item.name.size() >= 1 && item.name.size() <= 160
         && (item.qty is int || item.qty is float) && item.qty > 0
         && (item.mrp is int || item.mrp is float) && item.mrp >= 0
         && (item.sellingPrice is int || item.sellingPrice is float) && item.sellingPrice >= 0
         && (item.costPrice is int || item.costPrice is float) && item.costPrice >= 0
-        && (item.lineTotal is int || item.lineTotal is float) && item.lineTotal >= 0;
+        && (item.lineTotal is int || item.lineTotal is float) && item.lineTotal >= 0
+        && (!('unit' in item) || (item.unit is string && item.unit.size() <= 32))
+        && (!('isAdHoc' in item) || item.isAdHoc is bool)
+        && (!('itemKind' in item) || (item.itemKind is string && item.itemKind in ['standard', 'loose']));
     }
 
     function isValidSalesBill(data) {
       return data.keys().hasAll(['billNo', 'items', 'grandTotal', 'totalCost', 'profit', 'paymentMode', 'createdAt'])
-        && data.keys().hasOnly(['billNo', 'items', 'grandTotal', 'totalCost', 'profit', 'paymentMode', 'createdAt'])
+        && data.keys().hasOnly(['billNo', 'items', 'grandTotal', 'totalCost', 'profit', 'paymentMode', 'customerPhone', 'createdAt'])
         && data.billNo is string && data.billNo.size() >= 1 && data.billNo.size() <= 64
         && data.items is list && data.items.size() >= 1 && data.items.size() <= 100
         && isValidSalesBillItem(data.items[0])
@@ -418,6 +422,7 @@ service cloud.firestore {
         && (data.totalCost is int || data.totalCost is float) && data.totalCost >= 0
         && (data.profit is int || data.profit is float)
         && data.paymentMode is string && (data.paymentMode == 'Cash' || data.paymentMode == 'UPI' || data.paymentMode == 'Card')
+        && (!('customerPhone' in data) || (data.customerPhone is string && data.customerPhone.size() <= 15))
         && data.createdAt is timestamp;
     }
 
@@ -879,10 +884,7 @@ service cloud.firestore {
         && isValidBarcodeId(barcode)
         && isValidGlobalProduct(incoming(), barcode)
         && incoming().updatedAt == request.time
-        && (
-          isSuperAdmin()
-          || (isActiveManufacturer() && isOwnedByManufacturer(incoming()))
-        );
+        && isSuperAdmin();
       allow update: if isSignedIn()
         && isValidBarcodeId(barcode)
         && isValidGlobalProduct(incoming(), barcode)
@@ -916,14 +918,7 @@ service cloud.firestore {
           'inlineVariants',
           'lastUpdatedByRole'
         ])
-        && (
-          isSuperAdmin()
-          || (
-            isActiveManufacturer()
-            && isOwnedByManufacturer(existing())
-            && isOwnedByManufacturer(incoming())
-          )
-        );
+        && isSuperAdmin();
       allow delete: if isSignedIn() && isValidBarcodeId(barcode) && isSuperAdmin();
     }
 
@@ -960,7 +955,7 @@ service cloud.firestore {
             || (docId == 'manufacturer_cms' && isValidManufacturerCmsConfig(incoming()))
             || (docId == 'subscription_config' && isValidSubscriptionConfig(incoming()))
           ))
-          || (docId == 'catalog_meta' && (isSuperAdmin() || isActiveManufacturer()) && isValidCatalogMeta(incoming()))
+          || (docId == 'catalog_meta' && isSuperAdmin() && isValidCatalogMeta(incoming()))
         );
       allow update: if isSignedIn()
         && isValidId(docId)
@@ -972,7 +967,7 @@ service cloud.firestore {
             || (docId == 'manufacturer_cms' && isValidManufacturerCmsConfig(incoming()) && incoming().diff(existing()).affectedKeys().hasOnly(['hero', 'capabilities', 'privacyFirewall', 'analyticsShowcase', 'howItWorks', 'inquiry', 'faqs', 'ctaBanner', 'updatedAt', 'updatedBy']))
             || (docId == 'subscription_config' && isValidSubscriptionConfig(incoming()) && incoming().diff(existing()).affectedKeys().hasOnly(['monthlyPrice', 'yearlyDiscountPercent', 'resellerCommissionPercent', 'companyUpiId', 'companyUpiName', 'enforcePaywall', 'freeTrialDays', 'retailerTrainingVideoUrl', 'resellerTrainingVideoUrl', 'updatedAt', 'updatedBy']))
           ))
-          || (docId == 'catalog_meta' && (isSuperAdmin() || isActiveManufacturer()) && isValidCatalogMeta(incoming()))
+          || (docId == 'catalog_meta' && isSuperAdmin() && isValidCatalogMeta(incoming()))
         );
       allow delete: if isSignedIn()
         && isValidId(docId)
@@ -1069,7 +1064,7 @@ service cloud.firestore {
         && isValidCustomProduct(incoming(), barcode)
         && incoming().barcode == existing().barcode
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'brand', 'category', 'mrp', 'sellingPrice', 'wholesaleCost', 'mfgDate', 'expiryDate', 'stockQty', 'unit', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'brand', 'category', 'mrp', 'sellingPrice', 'wholesaleCost', 'mfgDate', 'expiryDate', 'stockQty', 'unit', 'itemKind', 'updatedAt']);
       allow delete: if isOwner(uid) && isValidId(uid) && isValidBarcodeId(barcode);
     }
 
@@ -1247,7 +1242,7 @@ service cloud.firestore {
         && data.state is string && data.state.size() <= 80
         && data.city is string && data.city.size() <= 80
         && data.pincode is string && data.pincode.size() <= 12
-        && data.barcode is string && isValidBarcodeId(data.barcode)
+        && data.barcode is string && isValidBarcodeId(data.barcode) && !data.barcode.matches('^LOOSE_.*')
         && data.productName is string && data.productName.size() <= 160
         && data.brand is string && data.brand.size() <= 100
         && data.companyName is string && data.companyName.size() <= 160
@@ -1329,7 +1324,7 @@ service cloud.firestore {
         && data.state is string && data.state.size() <= 80
         && data.city is string && data.city.size() <= 80
         && data.pincode is string && data.pincode.size() <= 12
-        && data.barcode is string && isValidBarcodeId(data.barcode)
+        && data.barcode is string && isValidBarcodeId(data.barcode) && !data.barcode.matches('^LOOSE_.*')
         && data.productName is string && data.productName.size() <= 160
         && data.brand is string && data.brand.size() <= 100
         && data.companyName is string && data.companyName.size() <= 160
@@ -1380,6 +1375,15 @@ service cloud.firestore {
 
     // 7. Continuous Manufacturer AI Memory (server Admin SDK only — strictly isolated per manufacturer UID)
     match /manufacturer_ai_memory/{uid}/{document=**} {
+      allow read, write: if false;
+    }
+
+    // 8. Retailer Custom Barcode Consensus & Super Admin Catalog Approval Queue (server Admin SDK only)
+    match /custom_barcode_consensus/{barcode} {
+      allow read, write: if false;
+    }
+
+    match /catalog_approval_queue/{proposalId} {
       allow read, write: if false;
     }
   }

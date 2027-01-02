@@ -6,6 +6,7 @@ import {
   ArrowUpDown,
   Camera,
   CheckCircle2,
+  Clock,
   Download,
   Edit3,
   Package,
@@ -16,13 +17,14 @@ import {
   Tag,
   Upload,
   X,
+  XCircle,
 } from 'lucide-react';
 import { CameraBarcodeScanner } from '../CameraBarcodeScanner';
 import { ProductDetailsModal } from '../ProductDetailsModal';
 import { auth, db } from '../../lib/firebase';
-import { GlobalProduct, UserProfile } from '../../types/models';
+import { CatalogApprovalProposal, GlobalProduct, UserProfile } from '../../types/models';
 import { downloadEmptyCatalogTemplate, parseCatalogWorkbookFile } from '../../utils/excel';
-import { formatINR } from '../../utils/format';
+import { formatDateTime, formatINR } from '../../utils/format';
 import { sanitizeBarcode } from '../../utils/inventory';
 import { buildProxyImageUrl, isProxyImageUrl } from '../../utils/manufacturerImageMask';
 import {
@@ -162,8 +164,37 @@ export function MyBrandsCatalogTab({
     rejected: Array<{ barcode: string; reason: string }>;
   } | null>(null);
   const [bulkUploading, setBulkUploading] = useState(false);
+  const [subView, setSubView] = useState<'catalog' | 'approvals'>('catalog');
+  const [proposals, setProposals] = useState<CatalogApprovalProposal[]>([]);
+  const [proposalCounts, setProposalCounts] = useState({ pending: 0, approved: 0, rejected: 0 });
+  const [loadingProposals, setLoadingProposals] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const lastMetaVersionRef = useRef<number | null>(null);
+
+  const fetchProposals = useCallback(async () => {
+    setLoadingProposals(true);
+    try {
+      const user = auth.currentUser;
+      if (!user) return;
+      const token = await user.getIdToken();
+      const resp = await fetch('/api/manufacturer/catalog/pending', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!resp.ok) return;
+      const data = (await resp.json().catch(() => ({}))) as {
+        items?: CatalogApprovalProposal[];
+        counts?: { pending: number; approved: number; rejected: number };
+      };
+      setProposals(Array.isArray(data.items) ? data.items : []);
+      if (data.counts) {
+        setProposalCounts(data.counts);
+      }
+    } catch {
+      // Non-fatal pending status fetch
+    } finally {
+      setLoadingProposals(false);
+    }
+  }, []);
 
   const fetchCatalog = useCallback(
     async (forceRefresh = false) => {
@@ -202,6 +233,7 @@ export function MyBrandsCatalogTab({
         setSyncedAtMs(nextSynced);
         lastMetaVersionRef.current = nextVersion;
         onSyncMetaChange?.({ version: nextVersion, syncedAtMs: nextSynced, count: nextItems.length });
+        void fetchProposals();
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : 'Unable to sync catalog.');
       } finally {
@@ -209,7 +241,7 @@ export function MyBrandsCatalogTab({
         setRefreshing(false);
       }
     },
-    [fallbackKeywords, items.length, onSyncMetaChange, profile.excludedKeywords],
+    [fallbackKeywords, fetchProposals, items.length, onSyncMetaChange, profile.excludedKeywords],
   );
 
   // Initial load + external refresh trigger
@@ -395,7 +427,8 @@ export function MyBrandsCatalogTab({
       });
 
       const payload = (await resp.json().catch(() => ({}))) as {
-        item?: CatalogItemWithScope;
+        status?: string;
+        message?: string;
         error?: string;
       };
       if (!resp.ok) {
@@ -405,11 +438,12 @@ export function MyBrandsCatalogTab({
       setModalOpen(false);
       onNotify(
         'success',
-        `${form.name.trim()} synced live to Global Catalog for all retailers.`,
+        payload.message ||
+          `${form.name.trim()} submitted for Super Admin approval before syncing to Global Inventory.`,
       );
-      await fetchCatalog(true);
+      await fetchProposals();
     } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'Failed to save SKU.');
+      onNotify('error', err instanceof Error ? err.message : 'Failed to submit SKU.');
     } finally {
       setSaving(false);
     }
@@ -447,23 +481,26 @@ export function MyBrandsCatalogTab({
         }),
       });
       const payload = (await resp.json().catch(() => ({}))) as {
+        submittedCount?: number;
         savedCount?: number;
         rejected?: Array<{ barcode: string; reason: string }>;
+        message?: string;
         error?: string;
       };
       if (!resp.ok) {
         throw new Error(payload.error || `Bulk upload failed (${resp.status}).`);
       }
 
-      const savedCount = Number(payload.savedCount ?? 0);
+      const savedCount = Number(payload.submittedCount ?? payload.savedCount ?? 0);
       const rejected = Array.isArray(payload.rejected) ? payload.rejected : [];
       setBulkSummary({ savedCount, rejected });
       if (savedCount > 0) {
         onNotify(
           'success',
-          `Synced ${savedCount} SKU${savedCount === 1 ? '' : 's'} live to Global Catalog.`,
+          payload.message ||
+            `Submitted ${savedCount} SKU${savedCount === 1 ? '' : 's'} for Super Admin approval before syncing to Global Inventory.`,
         );
-        await fetchCatalog(true);
+        await fetchProposals();
       } else {
         onNotify(
           'error',
@@ -485,8 +522,8 @@ export function MyBrandsCatalogTab({
           <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5 sm:mt-0" />
           <div>
             <span>
-              Live keyword-scoped view of <strong>global_products</strong>. Updates by Super Admin
-              auto-appear here in real time, and edits sync instantly to all retailers.
+              Live keyword-scoped view of <strong>global_products</strong>. New SKUs and edits are
+              queued for <strong>Super Admin approval</strong> before syncing to all retailers.
             </span>
             {excludedKeywords.length > 0 && (
               <span className="ml-2 text-emerald-800/80">
@@ -506,6 +543,50 @@ export function MyBrandsCatalogTab({
           </span>
           <span className="font-bold text-emerald-900">{items.length} SKUs</span>
         </div>
+      </div>
+
+      {/* Pending Admin Approval Banner & Sub-View Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex items-center p-1 bg-slate-100 rounded-lg gap-1">
+          <button
+            type="button"
+            onClick={() => setSubView('catalog')}
+            className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+              subView === 'catalog'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Live Global Catalog ({items.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSubView('approvals');
+              void fetchProposals();
+            }}
+            className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors inline-flex items-center gap-1.5 whitespace-nowrap ${
+              subView === 'approvals'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Clock className="w-3.5 h-3.5 text-amber-600" />
+            Pending Admin Approval ({proposalCounts.pending})
+          </button>
+        </div>
+
+        {proposalCounts.pending > 0 && subView === 'catalog' && (
+          <button
+            type="button"
+            onClick={() => setSubView('approvals')}
+            className="px-3 py-1.5 text-xs font-semibold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg inline-flex items-center gap-1.5 transition-colors"
+          >
+            <Clock className="w-3.5 h-3.5 text-amber-700" />
+            {proposalCounts.pending} SKU update{proposalCounts.pending === 1 ? '' : 's'} awaiting
+            Super Admin approval — View status
+          </button>
+        )}
       </div>
 
       {/* Controls & Approved Keyword Filter Bar */}
@@ -675,8 +756,9 @@ export function MyBrandsCatalogTab({
       {bulkSummary && (
         <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 text-xs flex flex-wrap items-start justify-between gap-2">
           <div className="space-y-1">
-            <span className="font-semibold text-emerald-700">
-              {bulkSummary.savedCount} synced live to Global Catalog
+            <span className="font-semibold text-amber-800">
+              {bulkSummary.savedCount} SKU{bulkSummary.savedCount === 1 ? '' : 's'} submitted for
+              Super Admin approval before syncing to Global Inventory
             </span>
             {bulkSummary.rejected.length > 0 && (
               <div className="text-rose-700">
@@ -698,7 +780,131 @@ export function MyBrandsCatalogTab({
         </div>
       )}
 
-      {/* High-Density Sortable Catalog Table */}
+      {subView === 'approvals' ? (
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-slate-50/70">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900">
+                Submitted Catalog Approvals
+              </h3>
+              <p className="text-xs text-slate-500">
+                {proposalCounts.pending} pending · {proposalCounts.approved} approved ·{' '}
+                {proposalCounts.rejected} rejected
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={loadingProposals}
+              onClick={() => void fetchProposals()}
+              className="h-8 px-3 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg inline-flex items-center gap-1.5 disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingProposals ? 'animate-spin' : ''}`} />
+              Refresh Status
+            </button>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+                  <th className="py-2.5 px-4">Product</th>
+                  <th className="py-2.5 px-3">Barcode</th>
+                  <th className="py-2.5 px-3">Type</th>
+                  <th className="py-2.5 px-3 text-right">Proposed MRP</th>
+                  <th className="py-2.5 px-3">Status</th>
+                  <th className="py-2.5 px-3">Admin Notes</th>
+                  <th className="py-2.5 px-4 text-right">Updated</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {loadingProposals ? (
+                  <tr>
+                    <td colSpan={7} className="py-10 px-4 text-center text-slate-500">
+                      Loading submitted proposals...
+                    </td>
+                  </tr>
+                ) : proposals.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="py-12 px-4 text-center">
+                      <p className="text-sm font-medium text-slate-900">
+                        No catalog submissions yet
+                      </p>
+                      <p className="mt-1 text-xs text-slate-500">
+                        When you add or edit a SKU (or upload an Excel sheet), it will appear here
+                        until reviewed by Super Admin.
+                      </p>
+                    </td>
+                  </tr>
+                ) : (
+                  proposals.map((prop) => (
+                    <tr key={prop.id} className="hover:bg-slate-50/70">
+                      <td className="py-2.5 px-4">
+                        <div className="font-semibold text-slate-900">
+                          {prop.proposedProduct.name}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {prop.proposedProduct.brand || '—'} · {prop.proposedProduct.unit || 'pcs'}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3 font-mono text-slate-700 whitespace-nowrap">
+                        {prop.barcode}
+                      </td>
+                      <td className="py-2.5 px-3 whitespace-nowrap">
+                        <span
+                          className={`px-2 py-0.5 text-[11px] font-semibold rounded-md border ${
+                            prop.actionType === 'create'
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              : 'bg-sky-50 text-sky-800 border-sky-200'
+                          }`}
+                        >
+                          {prop.actionType === 'create' ? 'New SKU' : 'Update'}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-900 whitespace-nowrap">
+                        {formatINR(prop.proposedProduct.mrp)}
+                      </td>
+                      <td className="py-2.5 px-3 whitespace-nowrap">
+                        {prop.status === 'pending' && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded-md bg-amber-100 text-amber-900">
+                            <Clock className="w-3 h-3" />
+                            Pending Approval
+                          </span>
+                        )}
+                        {prop.status === 'approved' && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded-md bg-emerald-100 text-emerald-900">
+                            <CheckCircle2 className="w-3 h-3" />
+                            Approved &amp; Synced
+                          </span>
+                        )}
+                        {prop.status === 'rejected' && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded-md bg-rose-100 text-rose-900">
+                            <XCircle className="w-3 h-3" />
+                            Rejected
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-600 max-w-xs">
+                        {prop.status === 'rejected' && prop.rejectionReason ? (
+                          <span className="text-rose-700 font-medium">{prop.rejectionReason}</span>
+                        ) : prop.status === 'approved' && prop.reviewedAtMs ? (
+                          <span className="text-emerald-700">
+                            Synced {formatDateTime(prop.reviewedAtMs)}
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">Awaiting review</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-4 text-right tabular-nums text-slate-500 whitespace-nowrap">
+                        {formatDateTime(prop.updatedAtMs)}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : (
+      /* High-Density Sortable Catalog Table */
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
@@ -916,6 +1122,7 @@ export function MyBrandsCatalogTab({
           </table>
         </div>
       </div>
+      )}
 
       {/* Add / Edit SKU Modal */}
       {modalOpen && (

@@ -238,17 +238,29 @@ export async function verifyBearerIdToken(req: Request) {
   return getAuth(getAdminApp()).verifyIdToken(idToken);
 }
 
+export interface SignedInRequest extends Request {
+  signedInUser?: {
+    uid: string;
+    email: string;
+  };
+}
+
 /**
- * Lightweight Firebase ID token verification for shared read-only proxy routes (e.g., /api/geo/*).
+ * Lightweight Firebase ID token verification for shared authenticated routes
+ * (e.g., /api/geo/*, /api/catalog/global-bundle, /api/catalog/custom-contribution).
  * Zero Firestore reads or IAM roles required.
  */
 export async function requireSignedIn(
-  req: Request,
+  req: SignedInRequest,
   res: Response,
   next: NextFunction,
 ): Promise<void> {
   try {
-    await verifyBearerIdToken(req);
+    const decoded = await verifyBearerIdToken(req);
+    req.signedInUser = {
+      uid: decoded.uid,
+      email: decoded.email || '',
+    };
     next();
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Authentication failed.';

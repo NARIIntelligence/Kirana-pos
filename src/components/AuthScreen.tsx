@@ -14,9 +14,11 @@ import {
   Wallet,
 } from 'lucide-react';
 import { AuthPortal, REFERRAL_SESSION_KEY, savePendingPortal } from '../hooks/useAuth';
+import { useLanguage } from '../i18n/LanguageContext';
 import { lookupReferralCode } from '../lib/firestoreOps';
 import type { ManufacturerSignupInput, ResellerProfileInput } from '../types/models';
 import { isValidReferralCode, isValidUpiId, normalizeReferralCode } from '../utils/subscription';
+import { LanguageToggle } from './LanguageToggle';
 
 interface AuthScreenProps {
   initialPortal?: AuthPortal;
@@ -58,6 +60,7 @@ export function AuthScreen({
   onSignUpManufacturerEmail,
   onSignInGoogle,
 }: AuthScreenProps) {
+  const { t } = useLanguage();
   const [portal, setPortal] = useState<AuthPortal>(initialPortal);
   const [mode, setMode] = useState<'signin' | 'signup'>(initialMode);
   const [email, setEmail] = useState('');
@@ -138,43 +141,43 @@ export function AuthScreen({
     setLocalError('');
 
     if (mode === 'signup' && portal === 'retailer' && !shopName.trim()) {
-      setLocalError('Enter your store name.');
+      setLocalError(t('auth.err.shopName'));
       return;
     }
     if (mode === 'signup' && portal === 'reseller') {
       if (!fullName.trim()) {
-        setLocalError('Enter your full name.');
+        setLocalError(t('auth.err.fullName'));
         return;
       }
       if (!phone.trim() || phone.trim().length < 8) {
-        setLocalError('Enter a valid phone / WhatsApp number.');
+        setLocalError(t('auth.err.phone'));
         return;
       }
       if (!upiId.trim() || !isValidUpiId(upiId)) {
-        setLocalError('Enter a valid payout UPI ID (e.g., yourname@upi).');
+        setLocalError(t('auth.err.upi'));
         return;
       }
     }
     if (mode === 'signup' && portal === 'manufacturer') {
       if (!companyName.trim()) {
-        setLocalError('Enter your company or manufacturer name.');
+        setLocalError(t('auth.err.company'));
         return;
       }
       if (!contactPerson.trim()) {
-        setLocalError('Enter the contact person name.');
+        setLocalError(t('auth.err.contactPerson'));
         return;
       }
       if (!contactPhone.trim() || contactPhone.trim().length < 8) {
-        setLocalError('Enter a valid contact phone number.');
+        setLocalError(t('auth.err.contactPhone'));
         return;
       }
     }
     if (!email.trim()) {
-      setLocalError('Enter your email address.');
+      setLocalError(t('auth.err.email'));
       return;
     }
     if (password.length < 6) {
-      setLocalError('Password must be at least 6 characters.');
+      setLocalError(t('auth.err.password'));
       return;
     }
 
@@ -245,14 +248,14 @@ export function AuthScreen({
               ? 'Earn recurring UPI commissions by onboarding local retail shops'
               : isManufacturer
                 ? 'Manage your live retail catalog and track pincode-level sell-out intelligence'
-                : 'Fast POS billing synced with a live global product catalog'}
+                : t('auth.panel.retailerHeadline')}
           </h1>
           <p className="mt-4 text-sm text-slate-300 leading-relaxed">
             {isReseller
               ? 'Get your unique referral link, share it on WhatsApp with Kirana, FMCG, and cosmetics stores, and track every activated subscription and direct UPI payout live.'
               : isManufacturer
                 ? 'Push verified MRP, pack sizes, and SKU updates directly to connected retailers while exploring own-brand sales velocity and privacy-safe category benchmarks by state, city, and pincode cluster.'
-                : 'Built for Indian cosmetics, FMCG, and kirana retailers. Scan barcodes at counter speed, keep your own selling prices and stock levels, record distributor bills, and track daily profit and loss.'}
+                : t('auth.panel.retailerDesc')}
           </p>
 
           <div className="mt-10 grid grid-cols-1 gap-5 border-t border-white/15 pt-8">
@@ -321,36 +324,36 @@ export function AuthScreen({
                 <div className="flex items-start gap-3.5">
                   <Barcode className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
                   <div>
-                    <div className="text-sm font-semibold text-white">Instant barcode scanning</div>
+                    <div className="text-sm font-semibold text-white">{t('auth.panel.feat1Title')}</div>
                     <div className="text-xs text-slate-400 mt-0.5">
-                      Works with USB and Bluetooth scanners using F2, Enter, and Ctrl+P shortcuts.
+                      {t('auth.panel.feat1Desc')}
                     </div>
                   </div>
                 </div>
                 <div className="flex items-start gap-3.5">
                   <Layers className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
                   <div>
-                    <div className="text-sm font-semibold text-white">Real-time catalog updates</div>
+                    <div className="text-sm font-semibold text-white">{t('auth.panel.feat2Title')}</div>
                     <div className="text-xs text-slate-400 mt-0.5">
-                      MRP and product edits stream live to every store while preserving local pricing.
+                      {t('auth.panel.feat2Desc')}
                     </div>
                   </div>
                 </div>
                 <div className="flex items-start gap-3.5">
                   <Receipt className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
                   <div>
-                    <div className="text-sm font-semibold text-white">Thermal receipt printing</div>
+                    <div className="text-sm font-semibold text-white">{t('auth.panel.feat3Title')}</div>
                     <div className="text-xs text-slate-400 mt-0.5">
-                      Save bills with atomic stock deduction and print 80mm cash memos immediately.
+                      {t('auth.panel.feat3Desc')}
                     </div>
                   </div>
                 </div>
                 <div className="flex items-start gap-3.5">
                   <TrendingUp className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
                   <div>
-                    <div className="text-sm font-semibold text-white">Wholesale &amp; P&amp;L ledger</div>
+                    <div className="text-sm font-semibold text-white">{t('auth.panel.feat4Title')}</div>
                     <div className="text-xs text-slate-400 mt-0.5">
-                      Distributor invoices update stock and unit costs to measure real margins.
+                      {t('auth.panel.feat4Desc')}
                     </div>
                   </div>
                 </div>
@@ -364,25 +367,23 @@ export function AuthScreen({
             ? 'Direct UPI payouts · Indian Rupee (₹) commission ledger'
             : isManufacturer
               ? 'Admin-verified brand access · Zero competitor data exposure'
-              : 'Offline-ready with local cache · Indian Rupee (₹) billing'}
+              : t('auth.panel.retailerFooter')}
         </div>
       </div>
 
       {/* Right Authentication Form Panel */}
       <div className="lg:col-span-6 flex items-center justify-center p-6 sm:p-10">
         <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-6 sm:p-8 shadow-sm">
-          <div className="flex items-center justify-between gap-3 mb-5">
+          <div className="flex items-center justify-between gap-2 mb-5">
             <button
               type="button"
               onClick={onBackToHome}
               className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 transition-colors whitespace-nowrap"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
-              Back to Home
+              {t('common.backToHome')}
             </button>
-            <span className="lg:hidden text-sm font-bold tracking-tight text-slate-900">
-              QuickBill Global
-            </span>
+            <LanguageToggle compact />
           </div>
 
           {/* Portal Selector: Retailer | Reseller Partner | Manufacturer */}
@@ -397,7 +398,7 @@ export function AuthScreen({
               }`}
             >
               <Store className="h-3.5 w-3.5 shrink-0" />
-              Retailer
+              {t('auth.portal.retailer')}
             </button>
             <button
               type="button"
@@ -409,7 +410,7 @@ export function AuthScreen({
               }`}
             >
               <Handshake className="h-3.5 w-3.5 shrink-0" />
-              Partner
+              {t('auth.portal.partner')}
             </button>
             <button
               type="button"
@@ -421,36 +422,36 @@ export function AuthScreen({
               }`}
             >
               <Building2 className="h-3.5 w-3.5 shrink-0" />
-              <span className="sm:hidden">Brand</span>
-              <span className="hidden sm:inline">Manufacturer</span>
+              <span className="sm:hidden">{t('auth.portal.brand')}</span>
+              <span className="hidden sm:inline">{t('auth.portal.manufacturer')}</span>
             </button>
           </div>
 
           <h2 className="text-xl font-semibold text-slate-900">
             {mode === 'signin'
               ? isReseller
-                ? 'Sign in to Partner Portal'
+                ? t('auth.signin.partnerTitle')
                 : isManufacturer
-                  ? 'Sign in to Brand Portal'
-                  : 'Sign in to your counter'
+                  ? t('auth.signin.mfgTitle')
+                  : t('auth.signin.retailerTitle')
               : isReseller
-                ? 'Join as Reseller Partner'
+                ? t('auth.signup.partnerTitle')
                 : isManufacturer
-                  ? 'Request Manufacturer Access'
-                  : 'Create retailer account'}
+                  ? t('auth.signup.mfgTitle')
+                  : t('auth.signup.retailerTitle')}
           </h2>
           <p className="mt-1 text-sm text-slate-500">
             {mode === 'signin'
               ? isReseller
-                ? 'Access your referral link, onboarded shops, and UPI payouts.'
+                ? t('auth.signin.partnerSub')
                 : isManufacturer
-                  ? 'Manage your assigned brand catalog and market intelligence.'
-                  : 'Enter your credentials to open POS billing and inventory.'
+                  ? t('auth.signin.mfgSub')
+                  : t('auth.signin.retailerSub')
               : isReseller
-                ? 'Register your payout UPI ID to get your referral link immediately.'
+                ? t('auth.signup.partnerSub')
                 : isManufacturer
-                  ? 'Submit your company details. Super Admin will verify and assign your brands.'
-                  : 'Register your store to start billing against the live catalog.'}
+                  ? t('auth.signup.mfgSub')
+                  : t('auth.signup.retailerSub')}
           </p>
 
           <div
@@ -469,7 +470,7 @@ export function AuthScreen({
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Sign in
+              {t('auth.tab.signIn')}
             </button>
             <button
               type="button"
@@ -482,7 +483,7 @@ export function AuthScreen({
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              {isManufacturer ? 'Request access' : 'Create account'}
+              {isManufacturer ? t('auth.tab.requestAccess') : t('auth.tab.createAccount')}
             </button>
           </div>
 
@@ -491,7 +492,7 @@ export function AuthScreen({
               <>
                 <div>
                   <label htmlFor="auth-shop" className="block text-xs font-medium text-slate-700 mb-1">
-                    Shop name
+                    {t('auth.label.shopName')}
                   </label>
                   <input
                     id="auth-shop"
@@ -499,29 +500,30 @@ export function AuthScreen({
                     autoComplete="organization"
                     value={shopName}
                     onChange={(e) => setShopName(e.target.value)}
-                    placeholder="e.g. Sharma General Store"
+                    placeholder={t('auth.placeholder.shopName')}
                     className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/15 outline-none"
                   />
                 </div>
                 <div>
                   <label htmlFor="auth-ref" className="block text-xs font-medium text-slate-700 mb-1">
-                    Partner / Referral Code <span className="text-slate-400">(optional)</span>
+                    {t('auth.label.referralCode')}{' '}
+                    <span className="text-slate-400">({t('common.optional')})</span>
                   </label>
                   <input
                     id="auth-ref"
                     type="text"
                     value={referralCode}
                     onChange={(e) => setReferralCode(normalizeReferralCode(e.target.value))}
-                    placeholder="e.g. QB-RAHULXYZ"
+                    placeholder={t('auth.placeholder.referralCode')}
                     className="w-full h-10 px-3 font-mono text-sm uppercase bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/15 outline-none"
                   />
                   {checkingRef && (
-                    <p className="mt-1 text-[11px] text-slate-500">Checking partner code...</p>
+                    <p className="mt-1 text-[11px] text-slate-500">{t('auth.checkingRef')}</p>
                   )}
                   {!checkingRef && verifiedPartner && (
                     <p className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
                       <CheckCircle2 className="h-3 w-3" />
-                      Referred by {verifiedPartner}
+                      {t('auth.referredBy', { name: verifiedPartner })}
                     </p>
                   )}
                 </div>
@@ -532,55 +534,55 @@ export function AuthScreen({
               <>
                 <div>
                   <label htmlFor="reseller-name" className="block text-xs font-medium text-slate-700 mb-1">
-                    Full name
+                    {t('auth.label.fullName')}
                   </label>
                   <input
                     id="reseller-name"
                     type="text"
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
-                    placeholder="e.g. Rahul Verma"
+                    placeholder={t('auth.placeholder.fullName')}
                     className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/15 outline-none"
                   />
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label htmlFor="reseller-phone" className="block text-xs font-medium text-slate-700 mb-1">
-                      Phone / WhatsApp
+                      {t('auth.label.phone')}
                     </label>
                     <input
                       id="reseller-phone"
                       type="tel"
                       value={phone}
                       onChange={(e) => setPhone(e.target.value)}
-                      placeholder="10-digit number"
+                      placeholder={t('auth.placeholder.phone')}
                       className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/15 outline-none"
                     />
                   </div>
                   <div>
                     <label htmlFor="reseller-city" className="block text-xs font-medium text-slate-700 mb-1">
-                      City
+                      {t('auth.label.city')}
                     </label>
                     <input
                       id="reseller-city"
                       type="text"
                       value={city}
                       onChange={(e) => setCity(e.target.value)}
-                      placeholder="e.g. Jaipur"
+                      placeholder={t('auth.placeholder.city')}
                       className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/15 outline-none"
                     />
                   </div>
                 </div>
                 <div>
                   <label htmlFor="reseller-upi" className="block text-xs font-medium text-slate-700 mb-1">
-                    UPI ID for Commission Payouts
+                    {t('auth.label.upiId')}
                   </label>
                   <input
                     id="reseller-upi"
                     type="text"
                     value={upiId}
                     onChange={(e) => setUpiId(e.target.value)}
-                    placeholder="e.g. rahul@okicici"
+                    placeholder={t('auth.placeholder.upiId')}
                     className="w-full h-10 px-3 font-mono text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/15 outline-none"
                   />
                 </div>
@@ -639,7 +641,7 @@ export function AuthScreen({
 
             <div>
               <label htmlFor="auth-email" className="block text-xs font-medium text-slate-700 mb-1">
-                {isManufacturer ? 'Work email address' : 'Email address'}
+                {isManufacturer ? t('auth.label.workEmail') : t('auth.label.email')}
               </label>
               <input
                 id="auth-email"
@@ -660,7 +662,7 @@ export function AuthScreen({
 
             <div>
               <label htmlFor="auth-password" className="block text-xs font-medium text-slate-700 mb-1">
-                Password
+                {t('auth.label.password')}
               </label>
               <input
                 id="auth-password"
@@ -668,7 +670,7 @@ export function AuthScreen({
                 autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Minimum 6 characters"
+                placeholder={t('auth.placeholder.password')}
                 className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/15 outline-none"
               />
             </div>
@@ -692,18 +694,18 @@ export function AuthScreen({
               }`}
             >
               {submitting
-                ? 'Please wait...'
+                ? t('common.pleaseWait')
                 : mode === 'signin'
                   ? isReseller
-                    ? 'Sign in to Partner Portal'
+                    ? t('auth.btn.signInPartner')
                     : isManufacturer
-                      ? 'Sign in to Brand Portal'
-                      : 'Sign in'
+                      ? t('auth.btn.signInMfg')
+                      : t('auth.btn.signIn')
                   : isReseller
-                    ? 'Create Partner Account'
+                    ? t('auth.btn.createPartner')
                     : isManufacturer
-                      ? 'Submit Access Request'
-                      : 'Create retailer account'}
+                      ? t('auth.btn.submitMfg')
+                      : t('auth.btn.createRetailer')}
             </button>
           </form>
 
@@ -711,7 +713,7 @@ export function AuthScreen({
             <>
               <div className="my-5 flex items-center gap-3">
                 <div className="h-px flex-1 bg-slate-200" />
-                <span className="text-xs text-slate-400">or</span>
+                <span className="text-xs text-slate-400">{t('common.or')}</span>
                 <div className="h-px flex-1 bg-slate-200" />
               </div>
 
@@ -725,20 +727,20 @@ export function AuthScreen({
                 className="w-full h-10 px-4 text-sm font-medium text-slate-800 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg transition-colors whitespace-nowrap"
               >
                 {isReseller
-                  ? 'Continue with Google as Partner'
+                  ? t('auth.btn.googlePartner')
                   : isManufacturer
-                    ? 'Continue with Google as Manufacturer'
-                    : 'Continue with Google'}
+                    ? t('auth.btn.googleMfg')
+                    : t('auth.btn.google')}
               </button>
             </>
           )}
 
           <p className="mt-5 text-xs text-slate-500 text-center leading-relaxed">
             {isReseller
-              ? 'Reseller accounts automatically receive a unique referral code and link for WhatsApp sharing.'
+              ? t('auth.note.partner')
               : isManufacturer
-                ? 'Access to catalog editing and analytics is enabled only after Super Admin approves your assigned brands.'
-                : 'New retailer accounts start with an empty private ledger synced to the global catalog.'}
+                ? t('auth.note.mfg')
+                : t('auth.note.retailer')}
           </p>
         </div>
       </div>

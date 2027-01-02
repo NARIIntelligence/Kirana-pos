@@ -131,3 +131,64 @@ test('normalizeCustomProduct validates fields cleanly', () => {
     assert.equal(res.data.stockQty, 50);
   }
 });
+
+test('searchMergedProducts syncs loose items into all and loose filters while keeping custom separate', () => {
+  const globals: GlobalProduct[] = [
+    {
+      barcode: '8901001',
+      name: 'Tea Pack',
+      brand: 'Tata',
+      category: 'Beverages',
+      mrp: 120,
+      basePrice: 100,
+      mfgDate: '',
+      expiryDate: '',
+      unit: 'pcs',
+      updatedAtMs: 1000,
+    },
+  ];
+  const customs: CustomProduct[] = [
+    {
+      barcode: 'LOC-01',
+      name: 'Local Comb',
+      brand: 'House',
+      category: 'Accessories',
+      mrp: 40,
+      sellingPrice: 35,
+      wholesaleCost: 20,
+      mfgDate: '',
+      expiryDate: '',
+      stockQty: 25,
+      unit: 'pcs',
+      itemKind: 'standard',
+      updatedAtMs: 1100,
+    },
+    {
+      barcode: 'LOOSE_MAIDA',
+      name: 'Maida',
+      brand: 'Loose',
+      category: 'Loose',
+      mrp: 50,
+      sellingPrice: 50,
+      wholesaleCost: 40,
+      mfgDate: '',
+      expiryDate: '',
+      stockQty: 9.75,
+      unit: 'kg',
+      itemKind: 'loose',
+      updatedAtMs: 1200,
+    },
+  ];
+
+  const map = mergeCatalog(globals, [], customs);
+  assert.equal(map.get('LOOSE_MAIDA')?.stockQty, 9.75);
+  assert.equal(map.get('LOOSE_MAIDA')?.itemKind, 'loose');
+
+  assert.equal(searchMergedProducts(map, '', 'all').length, 3);
+  assert.equal(searchMergedProducts(map, '', 'global').map((p) => p.barcode).join(','), '8901001');
+  assert.equal(searchMergedProducts(map, '', 'custom').map((p) => p.barcode).join(','), 'LOC-01');
+  assert.equal(searchMergedProducts(map, '', 'loose').map((p) => p.barcode).join(','), 'LOOSE_MAIDA');
+  assert.equal(searchMergedProducts(map, 'maida', 'all')[0]?.barcode, 'LOOSE_MAIDA');
+  assert.equal(searchMergedProducts(map, 'loose', 'all')[0]?.barcode, 'LOOSE_MAIDA');
+});
+

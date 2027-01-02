@@ -1,12 +1,13 @@
 import { collection, onSnapshot, query, where } from 'firebase/firestore';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { LogOut } from 'lucide-react';
-import { db } from '../../lib/firebase';
+import { auth, db } from '../../lib/firebase';
 import { mapUserProfileData } from '../../lib/firestoreOps';
 import { GlobalProduct, ManufacturerInquiry, UserProfile } from '../../types/models';
 import { PWAInstallButton } from '../PWAInstallButton';
 import { BrandRequestsTab } from './BrandRequestsTab';
 import { BlinkitImportTab } from './BlinkitImportTab';
+import { CatalogApprovalsTab } from './CatalogApprovalsTab';
 import { ExcelImportTab } from './ExcelImportTab';
 import { GlobalInventoryTab } from './GlobalInventoryTab';
 import { LandingCmsTab } from './LandingCmsTab';
@@ -15,6 +16,7 @@ import { SubscriptionsResellersTab } from './SubscriptionsResellersTab';
 
 type AdminTab =
   | 'inventory'
+  | 'approvals'
   | 'import'
   | 'blinkit'
   | 'requests'
@@ -45,6 +47,31 @@ export function SuperAdminDashboard({
   const [manufacturers, setManufacturers] = useState<UserProfile[]>([]);
   const [loadingManufacturers, setLoadingManufacturers] = useState(true);
   const [manufacturerSearchPreset, setManufacturerSearchPreset] = useState('');
+  const [pendingApprovalsCount, setPendingApprovalsCount] = useState(0);
+
+  const loadPendingApprovalsCount = useCallback(async () => {
+    try {
+      const user = auth.currentUser;
+      if (!user) return;
+      const token = await user.getIdToken();
+      const resp = await fetch('/api/admin/catalog-approvals?status=pending&source=all', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!resp.ok) return;
+      const data = (await resp.json().catch(() => ({}))) as {
+        counts?: { pending?: number };
+      };
+      if (typeof data.counts?.pending === 'number') {
+        setPendingApprovalsCount(data.counts.pending);
+      }
+    } catch {
+      // Non-fatal badge fetch
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadPendingApprovalsCount();
+  }, [loadPendingApprovalsCount]);
 
   useEffect(() => {
     setLoadingManufacturers(true);
@@ -75,8 +102,13 @@ export function SuperAdminDashboard({
     (m) => (m.manufacturerStatus || 'pending_approval') === 'pending_approval',
   ).length;
 
-  const tabs: { id: AdminTab; label: string }[] = [
+  const tabs: { id: AdminTab; label: string; badge?: number }[] = [
     { id: 'inventory', label: 'Global Inventory' },
+    {
+      id: 'approvals',
+      label: 'Catalog Approvals',
+      badge: pendingApprovalsCount > 0 ? pendingApprovalsCount : undefined,
+    },
     { id: 'import', label: 'Excel Bulk Import' },
     { id: 'blinkit', label: 'Blinkit API' },
     {
@@ -94,17 +126,19 @@ export function SuperAdminDashboard({
   const pageHeading =
     activeTab === 'inventory'
       ? 'Global Inventory'
-      : activeTab === 'import'
-        ? 'Excel Bulk Import'
-        : activeTab === 'blinkit'
-          ? 'Blinkit Catalog Import'
-          : activeTab === 'manufacturers'
-            ? 'Manufacturer Portal Access & Brand Scope'
-            : activeTab === 'requests'
-              ? 'Brand Catalog Requests'
-              : activeTab === 'subscriptions'
-                ? 'Subscriptions, UPI & Resellers'
-                : 'Dual Landing Page CMS';
+      : activeTab === 'approvals'
+        ? 'Catalog Approvals'
+        : activeTab === 'import'
+          ? 'Excel Bulk Import'
+          : activeTab === 'blinkit'
+            ? 'Blinkit Catalog Import'
+            : activeTab === 'manufacturers'
+              ? 'Manufacturer Portal Access & Brand Scope'
+              : activeTab === 'requests'
+                ? 'Brand Catalog Requests'
+                : activeTab === 'subscriptions'
+                  ? 'Subscriptions, UPI & Resellers'
+                  : 'Dual Landing Page CMS';
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col">
@@ -126,13 +160,18 @@ export function SuperAdminDashboard({
                 role="tab"
                 aria-selected={activeTab === tab.id}
                 onClick={() => setActiveTab(tab.id)}
-                className={`h-full inline-flex items-center border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                className={`h-full inline-flex items-center gap-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
                   activeTab === tab.id
                     ? 'border-emerald-700 text-slate-900 font-semibold'
                     : 'border-transparent text-slate-500 hover:text-slate-900'
                 }`}
               >
                 {tab.label}
+                {tab.badge !== undefined && (
+                  <span className="px-1.5 py-0.5 text-[11px] font-semibold bg-amber-100 text-amber-900 rounded-full tabular-nums">
+                    {tab.badge}
+                  </span>
+                )}
               </button>
             ))}
           </nav>
@@ -160,13 +199,18 @@ export function SuperAdminDashboard({
               key={tab.id}
               type="button"
               onClick={() => setActiveTab(tab.id)}
-              className={`h-full inline-flex items-center text-xs border-b-2 whitespace-nowrap shrink-0 ${
+              className={`h-full inline-flex items-center gap-1 text-xs border-b-2 whitespace-nowrap shrink-0 ${
                 activeTab === tab.id
                   ? 'border-emerald-700 text-slate-900 font-semibold'
                   : 'border-transparent text-slate-500'
               }`}
             >
               {tab.label}
+              {tab.badge !== undefined && (
+                <span className="px-1.5 py-0.5 text-[10px] font-semibold bg-amber-100 text-amber-900 rounded-full tabular-nums">
+                  {tab.badge}
+                </span>
+              )}
             </button>
           ))}
         </nav>
@@ -180,6 +224,13 @@ export function SuperAdminDashboard({
 
         {activeTab === 'inventory' && (
           <GlobalInventoryTab products={globalProducts} loading={loading} onNotify={onNotify} />
+        )}
+
+        {activeTab === 'approvals' && (
+          <CatalogApprovalsTab
+            onNotify={onNotify}
+            onPendingCountChange={setPendingApprovalsCount}
+          />
         )}
 
         {activeTab === 'import' && <ExcelImportTab onNotify={onNotify} />}

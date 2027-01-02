@@ -643,15 +643,28 @@ export function findForbiddenPublicPayloadIssues(payload: unknown, path = 'root'
 /**
  * Sanitizes public AI chat input text and clamps conversation history to bounded turns.
  */
+export type PublicAiAudience = 'retailer' | 'manufacturer';
+export type PublicAiLanguage = 'en' | 'hi' | 'hinglish';
+
 export function sanitizePublicChatInput(raw: unknown): {
   message: string;
   history: Array<{ role: 'user' | 'assistant'; content: string }>;
+  audience: PublicAiAudience;
+  lang: PublicAiLanguage;
 } | null {
   if (!raw || typeof raw !== 'object') return null;
-  const body = raw as { message?: unknown; history?: unknown };
+  const body = raw as {
+    message?: unknown;
+    history?: unknown;
+    audience?: unknown;
+    lang?: unknown;
+  };
   const rawMsg = typeof body.message === 'string' ? body.message.trim() : '';
   if (!rawMsg) return null;
   const message = rawMsg.replace(/\s+/g, ' ').slice(0, 600);
+  const audience: PublicAiAudience = body.audience === 'manufacturer' ? 'manufacturer' : 'retailer';
+  const lang: PublicAiLanguage =
+    body.lang === 'hi' || body.lang === 'hinglish' ? body.lang : 'en';
 
   const history: Array<{ role: 'user' | 'assistant'; content: string }> = [];
   if (Array.isArray(body.history)) {
@@ -665,7 +678,7 @@ export function sanitizePublicChatInput(raw: unknown): {
     }
   }
 
-  return { message, history };
+  return { message, history, audience, lang };
 }
 
 /**

@@ -1,4 +1,5 @@
 import type { MergedProduct, PaymentMode, SalesBillItem } from '../types/models';
+import { isLooseProduct, roundQty } from './billing';
 import { round2 } from './format';
 import { idbGet, idbSet, telemetryQueueCacheKey } from './localCatalogCache';
 
@@ -274,7 +275,8 @@ export function applyPosSaleToQueue(
   >();
 
   for (const item of input.items) {
-    const qty = round2(Math.max(0, Number(item.qty) || 0));
+    if (item.isAdHoc) continue;
+    const qty = roundQty(Math.max(0, Number(item.qty) || 0));
     if (!item.barcode || qty <= 0) continue;
     const sellingPrice = round2(Math.max(0, Number(item.sellingPrice) || 0));
     const mrp = round2(Math.max(0, Number(item.mrp) || 0));
@@ -283,7 +285,7 @@ export function applyPosSaleToQueue(
 
     const existing = groupedItems.get(item.barcode);
     if (existing) {
-      existing.qty = round2(existing.qty + qty);
+      existing.qty = roundQty(existing.qty + qty);
       existing.revenue = round2(existing.revenue + lineRev);
       existing.minUnitPrice = Math.min(existing.minUnitPrice, sellingPrice);
       existing.maxUnitPrice = Math.max(existing.maxUnitPrice, sellingPrice);
@@ -309,7 +311,8 @@ export function applyPosSaleToQueue(
 
   for (const entry of groupedItems.values()) {
     const product = input.mergedMap.get(entry.barcode);
-    const isCustom = product?.source === 'custom';
+    if (!product) continue;
+    const isCustom = product.source === 'custom';
 
     // Determine current stock baseline (prefer already-queued stock if multiple rapid sales occurred)
     const prevQueuedStock = isCustom
@@ -317,7 +320,7 @@ export function applyPosSaleToQueue(
       : next.pendingOverrides[entry.barcode]?.stockQty;
     const baselineStock =
       prevQueuedStock !== undefined ? prevQueuedStock : Number(product?.stockQty ?? 0);
-    const nextStock = round2(Math.max(0, baselineStock - entry.qty));
+    const nextStock = roundQty(Math.max(0, baselineStock - entry.qty));
 
     const effectiveSellingPrice =
       product?.sellingPrice !== undefined && product.sellingPrice >= 0
@@ -346,8 +349,8 @@ export function applyPosSaleToQueue(
       };
     }
 
-    // Queue manufacturer stock & sales telemetry for Global products (matches existing behavior)
-    const isGlobal = product ? product.source === 'global' : false;
+    // Queue manufacturer stock & sales telemetry strictly for Global non-loose products
+    const isGlobal = product ? product.source === 'global' && !isLooseProduct(product) : false;
     if (isGlobal && product) {
       const effectiveMrp = round2(Math.max(0, entry.mrp > 0 ? entry.mrp : product.mrp));
       const companyName = (product.companyName || product.brand || '').trim();

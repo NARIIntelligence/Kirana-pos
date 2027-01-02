@@ -1,4 +1,5 @@
 import type { CustomProduct, GlobalProduct, RetailerOverride } from '../types/models';
+import { isLooseProduct } from './billing';
 
 const IDB_NAME = 'quickbill_offline_cache_v1';
 const IDB_STORE = 'kv';
@@ -119,7 +120,23 @@ export async function loadCachedRetailerData(uid: string): Promise<CachedRetaile
   if (!uid) return null;
   const entry = await idbGet<CachedRetailerDataEntry>(retailerCacheKey(uid));
   if (entry && typeof entry.overrides === 'object' && typeof entry.customProducts === 'object') {
-    return entry;
+    const hydratedCustomProducts: Record<string, CustomProduct> = {};
+    for (const [key, item] of Object.entries(entry.customProducts)) {
+      if (!item || typeof item !== 'object') continue;
+      const itemKind = isLooseProduct(item)
+        ? 'loose'
+        : item.itemKind === 'standard'
+          ? 'standard'
+          : undefined;
+      hydratedCustomProducts[key] = {
+        ...item,
+        ...(itemKind ? { itemKind } : {}),
+      };
+    }
+    return {
+      ...entry,
+      customProducts: hydratedCustomProducts,
+    };
   }
   return null;
 }

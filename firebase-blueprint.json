@@ -388,6 +388,11 @@
           "maxLength": 32,
           "description": "Unit of measure."
         },
+        "itemKind": {
+          "type": "string",
+          "enum": ["standard", "loose"],
+          "description": "Distinguishes standard barcoded custom SKUs from loose/unpacked items."
+        },
         "updatedAt": {
           "type": "string",
           "format": "date-time",
@@ -409,7 +414,7 @@
         },
         "items": {
           "type": "array",
-          "description": "Bounded array (1 to 100) of sold line items."
+          "description": "Bounded array (1 to 100) of sold line items (optional unit string up to 32 chars, optional boolean isAdHoc, and optional itemKind 'standard' | 'loose' for POS loose/extra items)."
         },
         "grandTotal": {
           "type": "number",
@@ -427,6 +432,11 @@
           "type": "string",
           "enum": ["Cash", "UPI", "Card"],
           "description": "Payment method used for the bill."
+        },
+        "customerPhone": {
+          "type": "string",
+          "maxLength": 15,
+          "description": "Optional retailer-private 10-digit customer mobile number for receipt display and WhatsApp bill share (never copied to market telemetry)."
         },
         "createdAt": {
           "type": "string",
@@ -787,6 +797,46 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["dateKey", "salesRevenue", "salesCost", "salesProfit", "billCount", "cashTotal", "upiTotal", "cardTotal", "wholesaleTotal", "updatedAt"]
+    },
+    "CustomBarcodeConsensus": {
+      "title": "CustomBarcodeConsensus",
+      "description": "Server-only Admin-SDK aggregation doc tracking distinct retailers submitting the same custom barcode for consensus review.",
+      "type": "object",
+      "properties": {
+        "barcode": { "type": "string" },
+        "contributors": { "type": "object" },
+        "distinctRetailerCount": { "type": "number" },
+        "proposalStatus": { "type": "string", "enum": ["collecting", "pending_review", "approved", "rejected"] },
+        "lastApprovedAtMs": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["barcode", "contributors", "distinctRetailerCount", "proposalStatus", "updatedAt"]
+    },
+    "CatalogApprovalProposal": {
+      "title": "CatalogApprovalProposal",
+      "description": "Server-only Admin-SDK approval queue doc for retailer consensus and manufacturer catalog updates awaiting Super Admin review.",
+      "type": "object",
+      "properties": {
+        "source": { "type": "string", "enum": ["retailer_consensus", "manufacturer_update"] },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "barcode": { "type": "string" },
+        "actionType": { "type": "string", "enum": ["create_global", "update_global"] },
+        "proposedProduct": { "type": "object" },
+        "existingProductSnapshot": { "type": "object" },
+        "imageAction": { "type": "string", "enum": ["keep", "replace", "remove"] },
+        "contributorCount": { "type": "number" },
+        "contributors": { "type": "array" },
+        "submittedByUid": { "type": "string" },
+        "submittedByName": { "type": "string" },
+        "submittedByCompany": { "type": "string" },
+        "createdAtMs": { "type": "number" },
+        "updatedAtMs": { "type": "number" },
+        "reviewedByUid": { "type": "string" },
+        "reviewedByEmail": { "type": "string" },
+        "reviewedAtMs": { "type": "number" },
+        "adminNote": { "type": "string" }
+      },
+      "required": ["source", "status", "barcode", "actionType", "proposedProduct", "createdAtMs", "updatedAtMs"]
     }
   },
   "firestore": {
@@ -853,6 +903,14 @@
     "/manufacturer_ai_memory/{uid}/entries/{entryId}": {
       "schema": { "$ref": "#/entities/ManufacturerAiMemoryEntry" },
       "description": "Private server-only AI memory entries strictly isolated per manufacturer UID (client read/write denied)."
+    },
+    "/custom_barcode_consensus/{barcode}": {
+      "schema": { "$ref": "#/entities/CustomBarcodeConsensus" },
+      "description": "Server-only multi-retailer custom SKU consensus tracker (client read/write denied)."
+    },
+    "/catalog_approval_queue/{proposalId}": {
+      "schema": { "$ref": "#/entities/CatalogApprovalProposal" },
+      "description": "Server-only Super Admin catalog approval queue for retailer consensus and manufacturer catalog updates (client read/write denied)."
     }
   }
 }

@@ -28,6 +28,7 @@ import {
 } from '../../utils/subscription';
 import { UpiQrCode } from '../UpiQrCode';
 import { YouTubeEmbedCard } from '../YouTubeEmbedCard';
+import { useLanguage } from '../../i18n/LanguageContext';
 
 interface SubscriptionTabProps {
   profile: UserProfile;
@@ -46,6 +47,7 @@ export function SubscriptionTab({
   loadingPayments,
   onNotify,
 }: SubscriptionTabProps) {
+  const { t } = useLanguage();
   const [selectedPlan, setSelectedPlan] = useState<SubscriptionPlan>('yearly');
   const [utrNumber, setUtrNumber] = useState('');
   const [payerUpiId, setPayerUpiId] = useState('');
@@ -63,15 +65,15 @@ export function SubscriptionTab({
     setFormError('');
 
     if (!subConfig.companyUpiId.trim()) {
-      setFormError('Super Admin has not configured the receiving UPI ID yet.');
+      setFormError(t('sub.errNoUpi'));
       return;
     }
     if (!isValidUtrNumber(utrNumber)) {
-      setFormError('Enter a valid UTR / Transaction Reference number (6–40 letters or digits).');
+      setFormError(t('sub.errUtr'));
       return;
     }
     if (payerUpiId.trim() && !isValidUpiId(payerUpiId)) {
-      setFormError('Enter a valid payer UPI ID (e.g., name@upi) or leave it blank.');
+      setFormError(t('sub.errPayerUpi'));
       return;
     }
 
@@ -88,10 +90,7 @@ export function SubscriptionTab({
       });
       setUtrNumber('');
       setPayerUpiId('');
-      onNotify(
-        'success',
-        'Payment submitted for verification. Your counter activates as soon as Super Admin approves it.',
-      );
+      onNotify('success', t('sub.toastSubmitted'));
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Failed to submit payment proof.');
     } finally {
@@ -107,13 +106,13 @@ export function SubscriptionTab({
           <div className="flex items-start gap-3">
             <BadgeCheck className="mt-0.5 h-6 w-6 shrink-0 text-emerald-700" />
             <div>
-              <h2 className="text-base font-bold text-emerald-950">Subscription Active</h2>
+              <h2 className="text-base font-bold text-emerald-950">{t('sub.activeTitle')}</h2>
               <p className="mt-0.5 text-sm text-emerald-800">
-                Your store has full access to POS billing, real-time Global Catalog sync, Wholesale bills, and P&amp;L.
+                {t('sub.activeDesc')}
                 {effectiveState.expiresAtMs > 0 && (
                   <>
                     {' '}
-                    Valid until <strong>{formatShortDate(effectiveState.expiresAtMs)}</strong>.
+                    {t('sub.validUntil')} <strong>{formatShortDate(effectiveState.expiresAtMs)}</strong>.
                   </>
                 )}
               </p>
@@ -121,7 +120,7 @@ export function SubscriptionTab({
           </div>
           {profile.referredByCode && (
             <span className="inline-flex shrink-0 items-center rounded-lg border border-emerald-200 bg-white px-3 py-1.5 font-mono text-xs font-semibold text-emerald-800">
-              Partner: {profile.referredByCode}
+              {t('sub.partnerBadge', { code: profile.referredByCode })}
             </span>
           )}
         </div>
@@ -130,10 +129,10 @@ export function SubscriptionTab({
           <Sparkles className="mt-0.5 h-6 w-6 shrink-0 text-indigo-700" />
           <div>
             <h2 className="text-base font-bold text-indigo-950">
-              Free Trial Active ({effectiveState.trialDaysRemaining} days left)
+              {t('sub.trialTitle', { days: effectiveState.trialDaysRemaining })}
             </h2>
             <p className="mt-0.5 text-sm text-indigo-800">
-              Upgrade below anytime before {formatShortDate(effectiveState.expiresAtMs)} to keep uninterrupted counter access.
+              {t('sub.trialDesc', { date: formatShortDate(effectiveState.expiresAtMs) })}
             </p>
           </div>
         </div>
@@ -141,9 +140,9 @@ export function SubscriptionTab({
         <div className="flex items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-5">
           <Clock className="mt-0.5 h-6 w-6 shrink-0 text-amber-700" />
           <div>
-            <h2 className="text-base font-bold text-amber-950">Payment Pending Verification</h2>
+            <h2 className="text-base font-bold text-amber-950">{t('sub.pendingTitle')}</h2>
             <p className="mt-0.5 text-sm text-amber-800">
-              We have received your UTR reference. Super Admin will verify your UPI transfer and activate your store subscription shortly.
+              {t('sub.pendingDesc')}
             </p>
           </div>
         </div>
@@ -153,11 +152,11 @@ export function SubscriptionTab({
           <div>
             <h2 className="text-base font-bold text-rose-950">
               {effectiveState.status === 'expired'
-                ? 'Subscription Expired — Renew to Continue Billing'
-                : 'Activate Your Store Subscription'}
+                ? t('sub.expiredTitle')
+                : t('sub.inactiveTitle')}
             </h2>
             <p className="mt-0.5 text-sm text-rose-800">
-              Choose the Monthly or Yearly plan below, pay via UPI, and enter your 12-digit UTR number to activate full QuickBill POS access.
+              {t('sub.inactiveDesc')}
             </p>
           </div>
         </div>
@@ -175,10 +174,10 @@ export function SubscriptionTab({
           }`}
         >
           <div className="flex items-center justify-between">
-            <span className="text-sm font-bold text-slate-900">Monthly Plan</span>
+            <span className="text-sm font-bold text-slate-900">{t('sub.monthlyPlan')}</span>
             {selectedPlan === 'monthly' && (
               <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2.5 py-0.5 text-[11px] font-bold text-white">
-                <CheckCircle2 className="h-3 w-3" /> Selected
+                <CheckCircle2 className="h-3 w-3" /> {t('sub.selected')}
               </span>
             )}
           </div>
@@ -186,10 +185,10 @@ export function SubscriptionTab({
             <span className="text-3xl font-black text-slate-900">
               {formatINR(subConfig.monthlyPrice, true)}
             </span>
-            <span className="text-sm text-slate-500">/ 30 days</span>
+            <span className="text-sm text-slate-500">{t('sub.per30Days')}</span>
           </div>
           <p className="mt-2 text-xs text-slate-600">
-            Flexible month-to-month access. Full POS billing, live catalog sync, wholesale bills &amp; P&amp;L.
+            {t('sub.monthlyDesc')}
           </p>
         </button>
 
@@ -204,16 +203,16 @@ export function SubscriptionTab({
         >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <span className="text-sm font-bold text-slate-900">Yearly Plan</span>
+              <span className="text-sm font-bold text-slate-900">{t('sub.yearlyPlan')}</span>
               {subConfig.yearlyDiscountPercent > 0 && (
                 <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-800">
-                  Save {subConfig.yearlyDiscountPercent}%
+                  {t('sub.savePercent', { percent: subConfig.yearlyDiscountPercent })}
                 </span>
               )}
             </div>
             {selectedPlan === 'yearly' && (
               <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2.5 py-0.5 text-[11px] font-bold text-white">
-                <CheckCircle2 className="h-3 w-3" /> Selected
+                <CheckCircle2 className="h-3 w-3" /> {t('sub.selected')}
               </span>
             )}
           </div>
@@ -221,7 +220,7 @@ export function SubscriptionTab({
             <span className="text-3xl font-black text-slate-900">
               {formatINR(yearlyPrice, true)}
             </span>
-            <span className="text-sm text-slate-500">/ 365 days</span>
+            <span className="text-sm text-slate-500">{t('sub.per365Days')}</span>
             {yearlySavings > 0 && (
               <span className="text-sm text-slate-400 line-through">
                 {formatINR(yearlyBase, true)}
@@ -230,8 +229,8 @@ export function SubscriptionTab({
           </div>
           <p className="mt-2 text-xs text-slate-600">
             {yearlySavings > 0
-              ? `Best value — save ${formatINR(yearlySavings, true)} compared to paying monthly.`
-              : 'Uninterrupted 365-day subscription for your store.'}
+              ? t('sub.yearlyBestValue', { amount: formatINR(yearlySavings, true) })
+              : t('sub.yearlyFallbackDesc')}
           </p>
         </button>
       </div>
@@ -250,17 +249,17 @@ export function SubscriptionTab({
         <div className="flex flex-col justify-center lg:col-span-7">
           <div className="flex items-center gap-2 text-slate-900">
             <CreditCard className="h-5 w-5 text-emerald-700" />
-            <h3 className="text-lg font-bold">Submit UPI Payment Confirmation</h3>
+            <h3 className="text-lg font-bold">{t('sub.submitHeading')}</h3>
           </div>
           <p className="mt-1 text-sm text-slate-600">
-            After paying <strong>{formatINR(payableAmount)}</strong> via Google Pay, PhonePe, Paytm, or BHIM, enter the 12-digit UTR / Reference number below.
+            {t('sub.submitDesc', { amount: formatINR(payableAmount) })}
           </p>
 
           <form onSubmit={handleSubmitPayment} className="mt-5 space-y-4">
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
                 <label htmlFor="sub-utr" className="mb-1 block text-xs font-semibold text-slate-700">
-                  UTR / UPI Transaction ID <span className="text-red-600">*</span>
+                  {t('sub.labelUtr')} <span className="text-red-600">*</span>
                 </label>
                 <input
                   id="sub-utr"
@@ -273,7 +272,7 @@ export function SubscriptionTab({
               </div>
               <div>
                 <label htmlFor="sub-payer-upi" className="mb-1 block text-xs font-semibold text-slate-700">
-                  Your Payer UPI ID <span className="text-slate-400">(optional)</span>
+                  {t('sub.labelPayerUpi')} <span className="text-slate-400">({t('common.optional')})</span>
                 </label>
                 <input
                   id="sub-payer-upi"
@@ -298,7 +297,9 @@ export function SubscriptionTab({
               disabled={submitting || !subConfig.companyUpiId.trim()}
               className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-emerald-700 px-5 text-sm font-semibold text-white transition hover:bg-emerald-800 disabled:bg-slate-300"
             >
-              {submitting ? 'Submitting...' : `I Have Paid ${formatINR(payableAmount, true)} — Verify`}
+              {submitting
+                ? t('sub.submitting')
+                : t('sub.submitBtn', { amount: formatINR(payableAmount, true) })}
             </button>
           </form>
         </div>
@@ -307,25 +308,25 @@ export function SubscriptionTab({
       {/* Payment History Table */}
       <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
         <div className="border-b border-slate-200 px-5 py-4">
-          <h3 className="text-sm font-bold text-slate-900">My Payment History</h3>
+          <h3 className="text-sm font-bold text-slate-900">{t('sub.historyTitle')}</h3>
         </div>
         {loadingPayments ? (
-          <div className="p-6 text-center text-sm text-slate-500">Loading payment history...</div>
+          <div className="p-6 text-center text-sm text-slate-500">{t('sub.loadingHistory')}</div>
         ) : payments.length === 0 ? (
           <div className="p-6 text-center text-sm text-slate-500">
-            No subscription payments submitted yet.
+            {t('sub.noHistory')}
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
               <thead className="bg-slate-50 text-xs font-semibold uppercase text-slate-500">
                 <tr>
-                  <th className="px-4 py-3">Date</th>
-                  <th className="px-4 py-3">Plan</th>
-                  <th className="px-4 py-3">Amount</th>
-                  <th className="px-4 py-3">UTR Reference</th>
-                  <th className="px-4 py-3">Status</th>
-                  <th className="px-4 py-3">Note</th>
+                  <th className="px-4 py-3">{t('common.date')}</th>
+                  <th className="px-4 py-3">{t('sub.colPlan')}</th>
+                  <th className="px-4 py-3">{t('sub.colAmount')}</th>
+                  <th className="px-4 py-3">{t('sub.colUtr')}</th>
+                  <th className="px-4 py-3">{t('common.status')}</th>
+                  <th className="px-4 py-3">{t('common.note')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -368,8 +369,8 @@ export function SubscriptionTab({
       {/* Training Video */}
       <YouTubeEmbedCard
         url={subConfig.retailerTrainingVideoUrl}
-        title="QuickBill POS Training Video"
-        description="Learn how to scan barcodes, create receipts, add wholesale bills, and read your daily P&L."
+        title={t('sub.videoTitle')}
+        description={t('sub.videoDesc')}
       />
     </div>
   );

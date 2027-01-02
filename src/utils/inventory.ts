@@ -6,10 +6,12 @@ import {
   type GlobalProductSource,
   type InlineVariant,
   type MergedProduct,
+  type ProductItemKind,
   type RetailerOverride,
 } from '../types/models.ts';
 import { clampText, parseSafeNumber, round2 } from './format.ts';
 import { sanitizeHttpsUrl, sanitizeImageList } from './blinkitNormalizer.ts';
+import { isLooseProduct, roundQty } from './billing.ts';
 import { extractCompanyName, getManufacturerAttributeSearchText } from './companyExtractor.ts';
 import { sanitizeProductAttributes } from './productSanitizer.ts';
 
@@ -93,9 +95,15 @@ export function mergeCatalog(
 
   for (const c of customProducts) {
     // Custom products only fill barcodes not present in global catalog unless explicitly custom-only
+    const resolvedItemKind: ProductItemKind = isLooseProduct(c)
+      ? 'loose'
+      : c.itemKind === 'standard'
+        ? 'standard'
+        : 'standard';
     merged.set(c.barcode, {
       barcode: c.barcode,
       source: 'custom',
+      itemKind: resolvedItemKind,
       name: c.name,
       brand: c.brand,
       category: c.category,
@@ -103,7 +111,7 @@ export function mergeCatalog(
       basePrice: c.wholesaleCost,
       sellingPrice: round2(Math.max(0, c.sellingPrice)),
       wholesaleCost: round2(Math.max(0, c.wholesaleCost)),
-      stockQty: round2(c.stockQty),
+      stockQty: roundQty(c.stockQty),
       mfgDate: c.mfgDate,
       expiryDate: c.expiryDate,
       unit: c.unit || 'pcs',
@@ -115,24 +123,34 @@ export function mergeCatalog(
   return merged;
 }
 
+function matchesSourceFilter(
+  product: MergedProduct,
+  sourceFilter: 'all' | 'global' | 'custom' | 'loose',
+): boolean {
+  if (sourceFilter === 'all') return true;
+  if (sourceFilter === 'global') return product.source === 'global';
+  if (sourceFilter === 'loose') return isLooseProduct(product);
+  return product.source === 'custom' && !isLooseProduct(product);
+}
+
 export function searchMergedProducts(
   catalog: Map<string, MergedProduct>,
   queryText: string,
-  sourceFilter: 'all' | 'global' | 'custom' = 'all',
+  sourceFilter: 'all' | 'global' | 'custom' | 'loose' = 'all',
   limit = 100,
 ): MergedProduct[] {
   const q = queryText.trim().toLowerCase();
   const exact = q ? catalog.get(queryText.trim()) : undefined;
   const results: MergedProduct[] = [];
 
-  if (exact && (sourceFilter === 'all' || exact.source === sourceFilter)) {
+  if (exact && matchesSourceFilter(exact, sourceFilter)) {
     results.push(exact);
   }
 
   for (const product of catalog.values()) {
     if (results.length >= limit) break;
     if (exact && product.barcode === exact.barcode) continue;
-    if (sourceFilter !== 'all' && product.source !== sourceFilter) continue;
+    if (!matchesSourceFilter(product, sourceFilter)) continue;
 
     if (!q) {
       results.push(product);
@@ -140,7 +158,8 @@ export function searchMergedProducts(
     }
 
     const attrCompanyText = getManufacturerAttributeSearchText(product.attributes);
-    const haystack = `${product.barcode} ${product.name} ${product.brand} ${product.companyName ?? ''} ${attrCompanyText} ${product.category} ${product.subCategory ?? ''}`.toLowerCase();
+    const looseTag = isLooseProduct(product) ? 'loose' : '';
+    const haystack = `${product.barcode} ${product.name} ${product.brand} ${product.companyName ?? ''} ${attrCompanyText} ${product.category} ${product.subCategory ?? ''} ${product.unit ?? ''} ${looseTag}`.toLowerCase();
     if (haystack.includes(q)) {
       results.push(product);
     }
@@ -317,6 +336,7 @@ export interface CustomProductInput {
   expiryDate?: string;
   stockQty?: number | string;
   unit?: string;
+  itemKind?: ProductItemKind;
 }
 
 export function normalizeCustomProduct(
@@ -333,11 +353,22 @@ export function normalizeCustomProduct(
   const mrp = round2(parseSafeNumber(input.mrp, -1));
   const sellingPrice = round2(parseSafeNumber(input.sellingPrice, -1));
   const wholesaleCost = round2(parseSafeNumber(input.wholesaleCost ?? 0, -1));
-  const stockQty = round2(parseSafeNumber(input.stockQty ?? 0, 0));
+  const stockQty = roundQty(parseSafeNumber(input.stockQty ?? 0, 0));
 
   if (mrp < 0 || sellingPrice < 0 || wholesaleCost < 0) {
     return { ok: false, error: 'MRP, selling price, and wholesale cost must be 0 or higher.' };
   }
+
+  const category = clampText(input.category, FIELD_LIMITS.CATEGORY_MAX);
+  const itemKind: ProductItemKind | undefined = isLooseProduct({
+    barcode,
+    category,
+    itemKind: input.itemKind,
+  })
+    ? 'loose'
+    : input.itemKind === 'standard'
+      ? 'standard'
+      : undefined;
 
   return {
     ok: true,
@@ -345,7 +376,7 @@ export function normalizeCustomProduct(
       barcode,
       name,
       brand: clampText(input.brand, FIELD_LIMITS.BRAND_MAX),
-      category: clampText(input.category, FIELD_LIMITS.CATEGORY_MAX),
+      category,
       mrp,
       sellingPrice,
       wholesaleCost,
@@ -353,6 +384,7 @@ export function normalizeCustomProduct(
       expiryDate: clampText(input.expiryDate, FIELD_LIMITS.DATE_MAX),
       stockQty,
       unit: clampText(input.unit || 'pcs', FIELD_LIMITS.UNIT_MAX) || 'pcs',
+      ...(itemKind ? { itemKind } : {}),
     },
   };
 }

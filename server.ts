@@ -4,7 +4,7 @@ import http from 'node:http';
 import path from 'node:path';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
-import type { AdminRequest, ManufacturerRequest } from './server/authGuard.ts';
+import type { AdminRequest, ManufacturerRequest, SignedInRequest } from './server/authGuard.ts';
 
 const PORT = Number(process.env.PORT) || 8080;
 const HOST = '0.0.0.0';
@@ -20,6 +20,7 @@ type ProfileProvisionServiceModule = typeof import('./server/profileProvisionSer
 type PublicCatalogServiceModule = typeof import('./server/publicCatalogService.ts');
 type PublicAiServiceModule = typeof import('./server/publicAiService.ts');
 type CatalogBundleServiceModule = typeof import('./server/catalogBundleService.ts');
+type CatalogApprovalServiceModule = typeof import('./server/catalogApprovalService.ts');
 
 let authGuardPromise: Promise<AuthGuardModule> | null = null;
 const getAuthGuard = () => (authGuardPromise ??= import('./server/authGuard.ts'));
@@ -58,6 +59,10 @@ let catalogBundlePromise: Promise<CatalogBundleServiceModule> | null = null;
 const getCatalogBundleService = () =>
   (catalogBundlePromise ??= import('./server/catalogBundleService.ts'));
 
+let catalogApprovalPromise: Promise<CatalogApprovalServiceModule> | null = null;
+const getCatalogApprovalService = () =>
+  (catalogApprovalPromise ??= import('./server/catalogApprovalService.ts'));
+
 const requireSuperAdminLazy = (req: Request, res: Response, next: NextFunction) => {
   void getAuthGuard()
     .then((m) => m.requireSuperAdmin(req as AdminRequest, res, next))
@@ -72,7 +77,7 @@ const requireActiveManufacturerLazy = (req: Request, res: Response, next: NextFu
 
 const requireSignedInLazy = (req: Request, res: Response, next: NextFunction) => {
   void getAuthGuard()
-    .then((m) => m.requireSignedIn(req, res, next))
+    .then((m) => m.requireSignedIn(req as SignedInRequest, res, next))
     .catch(next);
 };
 
@@ -146,6 +151,160 @@ function startServer() {
       res.status(503).json({ error: message });
     }
   });
+
+  // Retailer custom SKU contribution for >= 2 distinct retailer consensus -> Super Admin Approval Queue
+  app.post(
+    '/api/catalog/custom-contribution',
+    requireSignedInLazy,
+    async (req: SignedInRequest, res: Response) => {
+      try {
+        if (!req.signedInUser?.uid) {
+          res.status(401).json({ error: 'Unauthorized session.' });
+          return;
+        }
+        const { CatalogApprovalError, recordRetailerCustomContribution } =
+          await getCatalogApprovalService();
+        try {
+          const result = await recordRetailerCustomContribution(req.signedInUser, req.body ?? {});
+          res.json(result);
+        } catch (error) {
+          if (error instanceof CatalogApprovalError) {
+            res.status(error.status).json({ error: error.message });
+            return;
+          }
+          const message =
+            error instanceof Error ? error.message : 'Failed to record custom barcode contribution.';
+          res.status(500).json({ error: message });
+        }
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : 'Catalog approval service failed to initialize.';
+        res.status(503).json({ error: message });
+      }
+    },
+  );
+
+  // Super Admin Catalog Approval Queue APIs
+  app.get(
+    '/api/admin/catalog-approvals',
+    requireSuperAdminLazy,
+    async (req: AdminRequest, res: Response) => {
+      try {
+        const { CatalogApprovalError, listAdminCatalogApprovals } =
+          await getCatalogApprovalService();
+        try {
+          const data = await listAdminCatalogApprovals({
+            status: typeof req.query.status === 'string' ? req.query.status : 'pending',
+            source: typeof req.query.source === 'string' ? req.query.source : 'all',
+          });
+          res.json(data);
+        } catch (error) {
+          if (error instanceof CatalogApprovalError) {
+            res.status(error.status).json({ error: error.message });
+            return;
+          }
+          const message =
+            error instanceof Error ? error.message : 'Failed to load catalog approvals.';
+          res.status(500).json({ error: message });
+        }
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : 'Catalog approval service failed to initialize.';
+        res.status(503).json({ error: message });
+      }
+    },
+  );
+
+  app.post(
+    '/api/admin/catalog-approvals/bulk-approve',
+    requireSuperAdminLazy,
+    async (req: AdminRequest, res: Response) => {
+      try {
+        const { CatalogApprovalError, bulkApproveCatalogProposals } =
+          await getCatalogApprovalService();
+        try {
+          const data = await bulkApproveCatalogProposals(
+            req.body?.ids,
+            req.adminUser?.email || 'super_admin',
+          );
+          res.json(data);
+        } catch (error) {
+          if (error instanceof CatalogApprovalError) {
+            res.status(error.status).json({ error: error.message });
+            return;
+          }
+          const message = error instanceof Error ? error.message : 'Bulk approval failed.';
+          res.status(500).json({ error: message });
+        }
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : 'Catalog approval service failed to initialize.';
+        res.status(503).json({ error: message });
+      }
+    },
+  );
+
+  app.post(
+    '/api/admin/catalog-approvals/:id/approve',
+    requireSuperAdminLazy,
+    async (req: AdminRequest, res: Response) => {
+      try {
+        const { CatalogApprovalError, approveCatalogProposal } =
+          await getCatalogApprovalService();
+        try {
+          const data = await approveCatalogProposal(
+            String(req.params.id ?? ''),
+            req.adminUser?.email || 'super_admin',
+            req.body?.overrides && typeof req.body.overrides === 'object'
+              ? (req.body.overrides as Record<string, unknown>)
+              : undefined,
+          );
+          res.json(data);
+        } catch (error) {
+          if (error instanceof CatalogApprovalError) {
+            res.status(error.status).json({ error: error.message });
+            return;
+          }
+          const message = error instanceof Error ? error.message : 'Failed to approve proposal.';
+          res.status(500).json({ error: message });
+        }
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : 'Catalog approval service failed to initialize.';
+        res.status(503).json({ error: message });
+      }
+    },
+  );
+
+  app.post(
+    '/api/admin/catalog-approvals/:id/reject',
+    requireSuperAdminLazy,
+    async (req: AdminRequest, res: Response) => {
+      try {
+        const { CatalogApprovalError, rejectCatalogProposal } =
+          await getCatalogApprovalService();
+        try {
+          const data = await rejectCatalogProposal(
+            String(req.params.id ?? ''),
+            req.adminUser?.email || 'super_admin',
+            typeof req.body?.reason === 'string' ? req.body.reason : '',
+          );
+          res.json(data);
+        } catch (error) {
+          if (error instanceof CatalogApprovalError) {
+            res.status(error.status).json({ error: error.message });
+            return;
+          }
+          const message = error instanceof Error ? error.message : 'Failed to reject proposal.';
+          res.status(500).json({ error: message });
+        }
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : 'Catalog approval service failed to initialize.';
+        res.status(503).json({ error: message });
+      }
+    },
+  );
 
   app.post('/api/admin/blinkit/search', requireSuperAdminLazy, async (req: Request, res: Response) => {
     try {
@@ -277,6 +436,37 @@ function startServer() {
         }
         const message = error instanceof Error ? error.message : 'Bulk catalog save failed.';
         res.status(500).json({ error: message });
+      }
+    },
+  );
+
+  app.get(
+    '/api/manufacturer/catalog/pending',
+    requireActiveManufacturerLazy,
+    async (req: ManufacturerRequest, res: Response) => {
+      try {
+        if (!req.manufacturerUser) {
+          res.status(401).json({ error: 'Unauthorized manufacturer session.' });
+          return;
+        }
+        const { CatalogApprovalError, listManufacturerOwnProposals } =
+          await getCatalogApprovalService();
+        try {
+          const data = await listManufacturerOwnProposals(req.manufacturerUser.uid);
+          res.json(data);
+        } catch (error) {
+          if (error instanceof CatalogApprovalError) {
+            res.status(error.status).json({ error: error.message });
+            return;
+          }
+          const message =
+            error instanceof Error ? error.message : 'Failed to load submitted catalog approvals.';
+          res.status(500).json({ error: message });
+        }
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : 'Catalog approval service failed to initialize.';
+        res.status(503).json({ error: message });
       }
     },
   );

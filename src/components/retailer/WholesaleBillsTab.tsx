@@ -10,6 +10,7 @@ import { MergedProduct, UserProfile, WholesaleBill, WholesaleBillItem } from '..
 import { computeWholesaleTotal } from '../../utils/billing';
 import { formatINR, round2, todayISO } from '../../utils/format';
 import { sanitizeBarcode, searchMergedProducts } from '../../utils/inventory';
+import { useLanguage } from '../../i18n/LanguageContext';
 
 interface WholesaleBillsTabProps {
   uid: string;
@@ -32,6 +33,7 @@ export function WholesaleBillsTab({
   onOptimisticWholesaleDelete,
   onNotify,
 }: WholesaleBillsTabProps) {
+  const { t } = useLanguage();
   const [formOpen, setFormOpen] = useState(false);
   const [editingBill, setEditingBill] = useState<WholesaleBill | null>(null);
   const [supplierName, setSupplierName] = useState('');
@@ -157,12 +159,12 @@ export function WholesaleBillsTab({
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!supplierName.trim()) {
-      onNotify('error', 'Enter distributor / supplier name.');
+      onNotify('error', t('wholesale.errSupplier'));
       return;
     }
     const validItems = items.filter((item) => item.qty > 0);
     if (validItems.length === 0) {
-      onNotify('error', 'Add at least one item with quantity greater than 0.');
+      onNotify('error', t('wholesale.errItems'));
       return;
     }
     setSaving(true);
@@ -185,9 +187,7 @@ export function WholesaleBillsTab({
       setEditingBill(null);
       onNotify(
         'success',
-        editingBill
-          ? 'Wholesale bill updated and stock adjusted.'
-          : 'Wholesale bill saved. Stock & unit costs updated.',
+        editingBill ? t('wholesale.toastUpdated') : t('wholesale.toastSaved'),
       );
     } catch (err) {
       onNotify('error', parseReadableFirestoreError(err));
@@ -205,7 +205,7 @@ export function WholesaleBillsTab({
     try {
       await deleteWholesaleBillWithStockSync(uid, bill, mergedMap, retailerMeta);
       onOptimisticWholesaleDelete?.(bill);
-      onNotify('success', 'Wholesale bill deleted and stock reversed.');
+      onNotify('success', t('wholesale.toastDeleted'));
     } catch (err) {
       onNotify('error', parseReadableFirestoreError(err));
     } finally {
@@ -215,17 +215,17 @@ export function WholesaleBillsTab({
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <p className="text-xs text-slate-500">
-          Saving or updating a purchase bill automatically adjusts stock and latest wholesale cost.
+          {t('wholesale.helper')}
         </p>
         <button
           type="button"
           onClick={openNewForm}
-          className="inline-flex items-center gap-1.5 h-10 px-4 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+          className="inline-flex items-center justify-center gap-1.5 h-11 sm:h-10 px-4 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0 w-full sm:w-auto"
         >
           <Plus className="w-4 h-4" />
-          Add wholesale bill
+          {t('wholesale.addBtn')}
         </button>
       </div>
 
@@ -236,7 +236,7 @@ export function WholesaleBillsTab({
         >
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold text-slate-900">
-              {editingBill ? 'Edit wholesale bill' : 'New wholesale purchase bill'}
+              {editingBill ? t('wholesale.editTitle') : t('wholesale.newTitle')}
             </h2>
             <button
               type="button"
@@ -251,7 +251,7 @@ export function WholesaleBillsTab({
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
             <div>
               <label htmlFor="wb-supplier" className="block text-xs font-medium text-slate-700 mb-1">
-                Supplier / distributor *
+                {t('wholesale.labelSupplier')}
               </label>
               <input
                 id="wb-supplier"
@@ -259,26 +259,26 @@ export function WholesaleBillsTab({
                 required
                 value={supplierName}
                 onChange={(e) => setSupplierName(e.target.value)}
-                placeholder="Distributor name"
+                placeholder={t('wholesale.placeholderSupplier')}
                 className="w-full h-9 px-3 text-sm bg-white border border-slate-300 rounded-lg outline-none focus:border-emerald-700"
               />
             </div>
             <div>
               <label htmlFor="wb-invoice" className="block text-xs font-medium text-slate-700 mb-1">
-                Invoice no.
+                {t('wholesale.labelInvoice')}
               </label>
               <input
                 id="wb-invoice"
                 type="text"
                 value={invoiceNo}
                 onChange={(e) => setInvoiceNo(e.target.value)}
-                placeholder="Optional invoice number"
+                placeholder={t('wholesale.placeholderInvoice')}
                 className="w-full h-9 px-3 text-sm font-mono bg-white border border-slate-300 rounded-lg outline-none focus:border-emerald-700"
               />
             </div>
             <div>
               <label htmlFor="wb-date" className="block text-xs font-medium text-slate-700 mb-1">
-                Purchase date *
+                {t('wholesale.labelDate')}
               </label>
               <input
                 id="wb-date"
@@ -294,7 +294,7 @@ export function WholesaleBillsTab({
           {/* Item Picker */}
           <div>
             <label htmlFor="wb-picker" className="block text-xs font-medium text-slate-700 mb-1">
-              Scan barcode or pick item from Global / Custom inventory
+              {t('wholesale.pickerLabel')}
             </label>
             <div className="flex items-center gap-2">
               <div className="relative flex-1">
@@ -305,7 +305,7 @@ export function WholesaleBillsTab({
                   value={pickerQuery}
                   onChange={(e) => setPickerQuery(e.target.value)}
                   onKeyDown={handlePickerEnter}
-                  placeholder="Scan barcode or search product name, then press Enter..."
+                  placeholder={t('wholesale.pickerPlaceholder')}
                   className="w-full h-10 pl-9 pr-3 text-sm bg-slate-50 border border-slate-300 rounded-lg outline-none focus:bg-white focus:border-emerald-700"
                 />
               </div>
@@ -316,7 +316,7 @@ export function WholesaleBillsTab({
                 className="h-10 px-3 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
               >
                 <Camera className="w-4 h-4" />
-                <span className="hidden sm:inline">Scan</span>
+                <span className="hidden sm:inline">{t('wholesale.scanBtn')}</span>
               </button>
             </div>
             {pickerResults.length > 0 && (
@@ -333,7 +333,7 @@ export function WholesaleBillsTab({
                       <span className="ml-2 font-mono text-xs text-slate-500">{p.barcode}</span>
                     </span>
                     <span className="text-xs text-slate-600 tabular-nums shrink-0">
-                      Cost {formatINR(p.wholesaleCost)} · Stock {p.stockQty}
+                      {t('inv.cost')} {formatINR(p.wholesaleCost)} · {t('common.stock')} {p.stockQty}
                     </span>
                   </button>
                 ))}
@@ -343,79 +343,153 @@ export function WholesaleBillsTab({
 
           {/* Line Items */}
           {items.length > 0 && (
-            <div className="border border-slate-200 rounded-lg overflow-hidden">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-sm">
-                  <thead>
-                    <tr className="bg-slate-50 border-b border-slate-200 text-xs font-medium text-slate-600">
-                      <th className="py-2 px-3">Item</th>
-                      <th className="py-2 px-3 text-right">Purchased qty</th>
-                      <th className="py-2 px-3 text-right">Unit cost (₹)</th>
-                      <th className="py-2 px-3 text-right">Line total</th>
-                      <th className="py-2 px-3 text-right">
-                        <span className="sr-only">Remove</span>
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {items.map((row) => (
-                      <tr key={row.barcode}>
-                        <td className="py-2 px-3">
-                          <div className="font-medium text-slate-900">{row.name}</div>
-                          <div className="font-mono text-xs text-slate-500">{row.barcode}</div>
-                        </td>
-                        <td className="py-2 px-3 text-right">
-                          <input
-                            type="number"
-                            min="0.01"
-                            step="any"
-                            aria-label={`Quantity for ${row.name}`}
-                            value={row.qty}
-                            onChange={(e) =>
-                              updateItemField(row.barcode, 'qty', Number(e.target.value))
-                            }
-                            className="w-20 h-8 px-2 text-right tabular-nums border border-slate-300 rounded outline-none focus:border-emerald-700"
-                          />
-                        </td>
-                        <td className="py-2 px-3 text-right">
-                          <input
-                            type="number"
-                            min="0"
-                            step="0.01"
-                            aria-label={`Unit cost for ${row.name}`}
-                            value={row.unitCost}
-                            onChange={(e) =>
-                              updateItemField(row.barcode, 'unitCost', Number(e.target.value))
-                            }
-                            className="w-24 h-8 px-2 text-right tabular-nums border border-slate-300 rounded outline-none focus:border-emerald-700"
-                          />
-                        </td>
-                        <td className="py-2 px-3 text-right font-medium tabular-nums text-slate-900 whitespace-nowrap">
+            <>
+              {/* Mobile Line Item Cards (< md) */}
+              <div className="md:hidden space-y-2.5">
+                {items.map((row) => (
+                  <div
+                    key={row.barcode}
+                    className="border border-slate-200 rounded-lg p-3 bg-slate-50/60 space-y-2.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-slate-900 line-clamp-2">
+                          {row.name}
+                        </div>
+                        <div className="font-mono text-[11px] text-slate-500">{row.barcode}</div>
+                      </div>
+                      <button
+                        type="button"
+                        aria-label={`Remove ${row.name}`}
+                        onClick={() =>
+                          setItems((prev) => prev.filter((item) => item.barcode !== row.barcode))
+                        }
+                        className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center text-slate-400 hover:text-red-700 hover:bg-red-50 rounded-lg shrink-0"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2 items-end">
+                      <div>
+                        <label className="block text-[10px] font-medium text-slate-600 mb-1">
+                          {t('receipt.colQty')}
+                        </label>
+                        <input
+                          type="number"
+                          min="0.01"
+                          step="any"
+                          inputMode="decimal"
+                          aria-label={`Quantity for ${row.name}`}
+                          value={row.qty}
+                          onChange={(e) =>
+                            updateItemField(row.barcode, 'qty', Number(e.target.value))
+                          }
+                          className="w-full h-10 px-2 text-right text-sm tabular-nums bg-white border border-slate-300 rounded-lg outline-none focus:border-emerald-700"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-medium text-slate-600 mb-1">
+                          {t('wholesale.colUnitCost')}
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          inputMode="decimal"
+                          aria-label={`Unit cost for ${row.name}`}
+                          value={row.unitCost}
+                          onChange={(e) =>
+                            updateItemField(row.barcode, 'unitCost', Number(e.target.value))
+                          }
+                          className="w-full h-10 px-2 text-right text-sm tabular-nums bg-white border border-slate-300 rounded-lg outline-none focus:border-emerald-700"
+                        />
+                      </div>
+                      <div className="text-right pb-1.5">
+                        <div className="text-[10px] text-slate-500">{t('common.total')}</div>
+                        <div className="text-sm font-bold font-mono tabular-nums text-slate-900">
                           {formatINR(row.lineTotal)}
-                        </td>
-                        <td className="py-2 px-3 text-right">
-                          <button
-                            type="button"
-                            aria-label={`Remove ${row.name}`}
-                            onClick={() =>
-                              setItems((prev) => prev.filter((item) => item.barcode !== row.barcode))
-                            }
-                            className="p-1 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ))}
               </div>
-            </div>
+
+              {/* Desktop Line Items Table (md+) */}
+              <div className="hidden md:block border border-slate-200 rounded-lg overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-sm">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-xs font-medium text-slate-600">
+                        <th className="py-2 px-3">{t('receipt.colItem')}</th>
+                        <th className="py-2 px-3 text-right">{t('wholesale.colPurchasedQty')}</th>
+                        <th className="py-2 px-3 text-right">{t('wholesale.colUnitCost')}</th>
+                        <th className="py-2 px-3 text-right">{t('wholesale.colLineTotal')}</th>
+                        <th className="py-2 px-3 text-right">
+                          <span className="sr-only">Remove</span>
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {items.map((row) => (
+                        <tr key={row.barcode}>
+                          <td className="py-2 px-3">
+                            <div className="font-medium text-slate-900">{row.name}</div>
+                            <div className="font-mono text-xs text-slate-500">{row.barcode}</div>
+                          </td>
+                          <td className="py-2 px-3 text-right">
+                            <input
+                              type="number"
+                              min="0.01"
+                              step="any"
+                              aria-label={`Quantity for ${row.name}`}
+                              value={row.qty}
+                              onChange={(e) =>
+                                updateItemField(row.barcode, 'qty', Number(e.target.value))
+                              }
+                              className="w-20 h-8 px-2 text-right tabular-nums border border-slate-300 rounded outline-none focus:border-emerald-700"
+                            />
+                          </td>
+                          <td className="py-2 px-3 text-right">
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              aria-label={`Unit cost for ${row.name}`}
+                              value={row.unitCost}
+                              onChange={(e) =>
+                                updateItemField(row.barcode, 'unitCost', Number(e.target.value))
+                              }
+                              className="w-24 h-8 px-2 text-right tabular-nums border border-slate-300 rounded outline-none focus:border-emerald-700"
+                            />
+                          </td>
+                          <td className="py-2 px-3 text-right font-medium tabular-nums text-slate-900 whitespace-nowrap">
+                            {formatINR(row.lineTotal)}
+                          </td>
+                          <td className="py-2 px-3 text-right">
+                            <button
+                              type="button"
+                              aria-label={`Remove ${row.name}`}
+                              onClick={() =>
+                                setItems((prev) => prev.filter((item) => item.barcode !== row.barcode))
+                              }
+                              className="p-1 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </>
           )}
 
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-slate-100">
             <div className="text-sm text-slate-700">
-              Invoice total:{' '}
+              {t('wholesale.invoiceTotal')}{' '}
               <span className="font-mono font-bold text-slate-900 tabular-nums">
                 {formatINR(totalAmount)}
               </span>
@@ -426,32 +500,110 @@ export function WholesaleBillsTab({
                 onClick={() => setFormOpen(false)}
                 className="h-9 px-4 text-sm font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
               >
-                Cancel
+                {t('common.cancel')}
               </button>
               <button
                 type="submit"
                 disabled={saving}
                 className="h-9 px-4 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:bg-emerald-400 rounded-lg"
               >
-                {saving ? 'Saving...' : editingBill ? 'Update bill' : 'Save wholesale bill'}
+                {saving
+                  ? t('common.saving')
+                  : editingBill
+                    ? t('wholesale.updateBtn')
+                    : t('wholesale.saveBtn')}
               </button>
             </div>
           </div>
         </form>
       )}
 
-      {/* Bills List */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+      {/* Mobile Bills Cards (< md) */}
+      <div className="md:hidden space-y-2.5">
+        {loading ? (
+          Array.from({ length: 3 }).map((_, i) => (
+            <div key={i} className="bg-white border border-slate-200 rounded-xl p-4 space-y-2">
+              <div className="h-4 bg-slate-100 rounded animate-pulse w-2/3" />
+              <div className="h-3 bg-slate-100 rounded animate-pulse w-1/2" />
+            </div>
+          ))
+        ) : wholesaleBills.length === 0 ? (
+          <div className="bg-white border border-slate-200 rounded-xl py-12 px-4 text-center">
+            <p className="text-sm font-medium text-slate-900">{t('wholesale.emptyTitle')}</p>
+            <p className="mt-1 text-xs text-slate-500">
+              {t('wholesale.emptyHint')}
+            </p>
+          </div>
+        ) : (
+          wholesaleBills.map((bill) => (
+            <div
+              key={bill.id}
+              className="bg-white border border-slate-200 rounded-xl p-3.5 space-y-2.5"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-slate-900 truncate">
+                    {bill.supplierName}
+                  </div>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-slate-500 tabular-nums">
+                    <span>{bill.date}</span>
+                    {bill.invoiceNo && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono">Inv #{bill.invoiceNo}</span>
+                      </>
+                    )}
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      {bill.items.length} {bill.items.length === 1 ? t('common.item') : t('common.items')}
+                    </span>
+                  </div>
+                </div>
+                <div className="text-right shrink-0">
+                  <div className="text-sm font-bold font-mono tabular-nums text-slate-900">
+                    {formatINR(bill.totalAmount)}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => openEditForm(bill)}
+                  aria-label={`Edit bill from ${bill.supplierName}`}
+                  className="flex-1 min-h-[38px] inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  {t('common.edit')}
+                </button>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleDelete(bill)}
+                  aria-label={`Delete bill from ${bill.supplierName}`}
+                  className="flex-1 min-h-[38px] inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 rounded-lg transition-colors"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  {t('common.delete')}
+                </button>
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+
+      {/* Desktop Bills List (md+) */}
+      <div className="hidden md:block bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
-                <th className="py-2.5 px-4 whitespace-nowrap">Date</th>
-                <th className="py-2.5 px-4">Supplier</th>
-                <th className="py-2.5 px-4 whitespace-nowrap">Invoice no.</th>
-                <th className="py-2.5 px-4 text-right whitespace-nowrap">Items</th>
-                <th className="py-2.5 px-4 text-right whitespace-nowrap">Total amount</th>
-                <th className="py-2.5 px-4 text-right whitespace-nowrap">Actions</th>
+                <th className="py-2.5 px-4 whitespace-nowrap">{t('common.date')}</th>
+                <th className="py-2.5 px-4">{t('wholesale.colSupplier')}</th>
+                <th className="py-2.5 px-4 whitespace-nowrap">{t('wholesale.labelInvoice')}</th>
+                <th className="py-2.5 px-4 text-right whitespace-nowrap">{t('sales.colItems')}</th>
+                <th className="py-2.5 px-4 text-right whitespace-nowrap">{t('wholesale.colTotalAmount')}</th>
+                <th className="py-2.5 px-4 text-right whitespace-nowrap">{t('common.actions')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-sm">
@@ -466,9 +618,9 @@ export function WholesaleBillsTab({
               ) : wholesaleBills.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="py-14 px-4 text-center">
-                    <p className="text-sm font-medium text-slate-900">No wholesale bills recorded</p>
+                    <p className="text-sm font-medium text-slate-900">{t('wholesale.emptyTitle')}</p>
                     <p className="mt-1 text-xs text-slate-500">
-                      Record a distributor invoice above to stock up items and track purchase costs.
+                      {t('wholesale.emptyHint')}
                     </p>
                   </td>
                 </tr>
@@ -521,8 +673,8 @@ export function WholesaleBillsTab({
       <CameraBarcodeScanner
         open={cameraOpen}
         mode="continuous"
-        title="Wholesale Bill Scanner"
-        subtitle="Scan items continuously to add to this purchase bill"
+        title={t('wholesale.scannerTitle')}
+        subtitle={t('wholesale.scannerSubtitle')}
         onScan={handleCameraScan}
         onClose={() => setCameraOpen(false)}
       />

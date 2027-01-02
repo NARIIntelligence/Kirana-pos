@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Flashlight,
   FlashlightOff,
+  HelpCircle,
   ImageUp,
   Loader2,
   RefreshCw,
@@ -26,6 +27,16 @@ import {
   warmupZxingFallback,
 } from '../utils/cameraBarcodeDecoder';
 
+import {
+  type CameraErrorState,
+  type CameraPermissionQueryState,
+  buildBlockedCameraError,
+  classifyCameraError,
+  markCameraPermissionGranted,
+  queryCameraPermissionState,
+} from '../utils/cameraPermission';
+import { useLanguage } from '../i18n/LanguageContext';
+
 export interface ScanFeedback {
   status: 'ok' | 'not_found' | 'error';
   title: string;
@@ -41,19 +52,12 @@ export interface CameraBarcodeScannerProps {
   title?: string;
   subtitle?: string;
   cooldownMs?: number;
+  onPermissionGranted?: () => void;
   onScan: (
     barcode: string,
     meta: { format?: string; engine: ScannerEngine | 'photo' },
   ) => ScanFeedback | void | Promise<ScanFeedback | void>;
   onClose: () => void;
-}
-
-type CameraErrorKind = 'insecure' | 'denied' | 'not_found' | 'in_use' | 'unknown';
-
-interface CameraErrorState {
-  kind: CameraErrorKind;
-  title: string;
-  detail: string;
 }
 
 const MUTE_STORAGE_KEY = 'quickbill_scanner_muted';
@@ -64,45 +68,6 @@ function readInitialMuted(): boolean {
   } catch {
     return false;
   }
-}
-
-function classifyCameraError(err: unknown): CameraErrorState {
-  const name =
-    err && typeof err === 'object' && 'name' in err ? String((err as { name: unknown }).name) : '';
-  const msg =
-    err && typeof err === 'object' && 'message' in err
-      ? String((err as { message: unknown }).message)
-      : '';
-
-  if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
-    return {
-      kind: 'denied',
-      title: 'Camera permission denied',
-      detail:
-        'Allow camera access in your browser site settings, then tap Retry. You can also scan a barcode from a photo below.',
-    };
-  }
-  if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
-    return {
-      kind: 'not_found',
-      title: 'No camera detected',
-      detail:
-        'This device does not appear to have an available camera. Use your USB/Bluetooth scanner or upload a barcode photo below.',
-    };
-  }
-  if (name === 'NotReadableError' || name === 'TrackStartError') {
-    return {
-      kind: 'in_use',
-      title: 'Camera is busy',
-      detail:
-        'Another app or browser tab is using the camera right now. Close it and tap Retry, or scan from a photo.',
-    };
-  }
-  return {
-    kind: 'unknown',
-    title: 'Unable to start camera',
-    detail: msg || 'Could not open camera stream. Tap Retry or scan from a photo below.',
-  };
 }
 
 function isCameraContextAllowed(): boolean {
@@ -118,9 +83,11 @@ export function CameraBarcodeScanner({
   title,
   subtitle,
   cooldownMs = DEFAULT_SCAN_COOLDOWN_MS,
+  onPermissionGranted,
   onScan,
   onClose,
 }: CameraBarcodeScannerProps) {
+  const { t } = useLanguage();
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -133,6 +100,7 @@ export function CameraBarcodeScanner({
   const cooldownRef = useRef<BarcodeCooldownTracker>(new BarcodeCooldownTracker(cooldownMs));
   const onScanRef = useRef(onScan);
   const onCloseRef = useRef(onClose);
+  const onPermissionGrantedRef = useRef(onPermissionGranted);
   const mutedRef = useRef(readInitialMuted());
   const sessionIdRef = useRef(0);
 
@@ -140,6 +108,8 @@ export function CameraBarcodeScanner({
   const [starting, setStarting] = useState(false);
   const [engine, setEngine] = useState<ScannerEngine | null>(null);
   const [cameraError, setCameraError] = useState<CameraErrorState | null>(null);
+  const [, setPermissionState] = useState<CameraPermissionQueryState>('unsupported');
+  const [showSettingsHelp, setShowSettingsHelp] = useState(false);
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [activeDeviceId, setActiveDeviceId] = useState<string | null>(null);
   const [facingPreference, setFacingPreference] = useState<'environment' | 'user'>('environment');
@@ -159,6 +129,10 @@ export function CameraBarcodeScanner({
   useEffect(() => {
     onCloseRef.current = onClose;
   }, [onClose]);
+
+  useEffect(() => {
+    onPermissionGrantedRef.current = onPermissionGranted;
+  }, [onPermissionGranted]);
 
   useEffect(() => {
     cooldownRef.current = new BarcodeCooldownTracker(cooldownMs);
@@ -256,11 +230,12 @@ export function CameraBarcodeScanner({
   );
 
   const startScanner = useCallback(
-    async (opts?: { deviceId?: string | null; facing?: 'environment' | 'user' }) => {
+    async (opts?: { deviceId?: string | null; facing?: 'environment' | 'user'; isRetry?: boolean }) => {
       const mySession = ++sessionIdRef.current;
       stopStream();
       setCameraError(null);
       setPhotoMessage(null);
+      setShowSettingsHelp(false);
       setStarting(true);
 
       if (!isCameraContextAllowed()) {
@@ -282,6 +257,20 @@ export function CameraBarcodeScanner({
           detail:
             'This browser does not support live camera access. Upload or capture a barcode photo below instead.',
         });
+        return;
+      }
+
+      // Safely check current browser permission state before starting or retrying
+      const prePermission = await queryCameraPermissionState();
+      if (mySession !== sessionIdRef.current || closedRef.current) return;
+      setPermissionState(prePermission);
+
+      // On initial open, if browser already reports site-level 'denied', show clear guidance immediately.
+      // On explicit Retry, still attempt a fresh getUserMedia call below so updated OS/WebView permissions
+      // are never trapped behind a cached permission query result.
+      if (prePermission === 'denied' && !opts?.isRetry) {
+        setStarting(false);
+        setCameraError(buildBlockedCameraError('denied'));
         return;
       }
 
@@ -316,14 +305,20 @@ export function CameraBarcodeScanner({
             });
           } catch (retryErr) {
             if (mySession !== sessionIdRef.current || closedRef.current) return;
+            const postPermission = await queryCameraPermissionState();
+            if (mySession !== sessionIdRef.current || closedRef.current) return;
+            setPermissionState(postPermission);
             setStarting(false);
-            setCameraError(classifyCameraError(retryErr));
+            setCameraError(classifyCameraError(retryErr, postPermission));
             return;
           }
         } else {
           if (mySession !== sessionIdRef.current || closedRef.current) return;
+          const postPermission = await queryCameraPermissionState();
+          if (mySession !== sessionIdRef.current || closedRef.current) return;
+          setPermissionState(postPermission);
           setStarting(false);
-          setCameraError(classifyCameraError(firstErr));
+          setCameraError(classifyCameraError(firstErr, postPermission));
           return;
         }
       }
@@ -332,6 +327,11 @@ export function CameraBarcodeScanner({
         for (const track of stream.getTracks()) track.stop();
         return;
       }
+
+      // Permission succeeded — persist granted flag so one-time setup banner never reappears
+      markCameraPermissionGranted();
+      setPermissionState('granted');
+      onPermissionGrantedRef.current?.();
 
       streamRef.current = stream;
 
@@ -588,7 +588,7 @@ export function CameraBarcodeScanner({
       const hit = await decodePhotoFileLocally(file);
       if (!hit) {
         playLocalScanFeedback('warn', mutedRef.current);
-        setPhotoMessage('No readable barcode found in that photo. Try closer framing and brighter light.');
+        setPhotoMessage(t('scanner.noBarcodePhoto'));
         return;
       }
       await handleDecodedBarcode(hit.code, hit.format, 'photo');
@@ -600,12 +600,15 @@ export function CameraBarcodeScanner({
   if (!open) return null;
 
   const resolvedTitle =
-    title || (mode === 'continuous' ? 'Continuous Camera Scanner' : 'Scan Barcode');
+    title ||
+    (mode === 'continuous'
+      ? t('scanner.defaultTitleContinuous')
+      : t('scanner.defaultTitleSingle'));
   const resolvedSubtitle =
     subtitle ||
     (mode === 'continuous'
-      ? 'Point at barcodes to add items continuously. Same item pauses 1.5s.'
-      : 'Align the product barcode inside the frame.');
+      ? t('scanner.defaultSubContinuous')
+      : t('scanner.defaultSubSingle'));
 
   return (
     <div
@@ -626,7 +629,7 @@ export function CameraBarcodeScanner({
               <h2 className="text-sm font-semibold truncate">{resolvedTitle}</h2>
               {mode === 'continuous' && scanCount > 0 && (
                 <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-semibold tabular-nums rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 shrink-0">
-                  {scanCount} scanned
+                  {t('scanner.scannedCount', { count: scanCount })}
                 </span>
               )}
             </div>
@@ -742,7 +745,7 @@ export function CameraBarcodeScanner({
           {/* Subtle top-left offline local badge */}
           {!cameraError && engine && (
             <div className="absolute top-3 left-3 px-2.5 py-1 rounded-full bg-slate-950/65 border border-white/15 text-[10px] font-medium text-emerald-200 backdrop-blur-sm">
-              {engine === 'native' ? 'On-device scan' : 'Local WASM scan'}
+              {engine === 'native' ? t('scanner.onDevice') : t('scanner.localWasm')}
             </div>
           )}
 
@@ -750,46 +753,87 @@ export function CameraBarcodeScanner({
           {starting && !cameraError && (
             <div className="absolute inset-0 bg-slate-950/75 flex flex-col items-center justify-center gap-2.5 p-6 text-center">
               <Loader2 className="w-7 h-7 animate-spin text-emerald-400" />
-              <p className="text-sm font-medium text-slate-100">Starting camera…</p>
-              <p className="text-xs text-slate-400">Decoding runs 100% locally on your device</p>
+              <p className="text-sm font-medium text-slate-100">{t('scanner.starting')}</p>
+              <p className="text-xs text-slate-400">{t('scanner.localDecodeNote')}</p>
             </div>
           )}
 
           {/* Error fallback overlay */}
           {cameraError && (
-            <div className="absolute inset-0 bg-slate-950 flex flex-col items-center justify-center gap-3 p-6 text-center">
-              <div className="w-12 h-12 rounded-full bg-amber-500/15 border border-amber-500/35 flex items-center justify-center">
+            <div className="absolute inset-0 bg-slate-950 overflow-y-auto flex flex-col items-center justify-center gap-3 p-5 text-center">
+              <div className="w-12 h-12 rounded-full bg-amber-500/15 border border-amber-500/35 flex items-center justify-center shrink-0">
                 <AlertTriangle className="w-6 h-6 text-amber-400" />
               </div>
-              <div className="space-y-1 max-w-sm">
+              <div className="space-y-1.5 max-w-sm">
                 <h3 className="text-sm font-semibold text-white">{cameraError.title}</h3>
                 <p className="text-xs text-slate-300 leading-relaxed">{cameraError.detail}</p>
               </div>
-              <div className="flex flex-wrap items-center justify-center gap-2 mt-2">
+              <div className="flex flex-wrap items-center justify-center gap-2 mt-1 w-full max-w-sm">
                 {cameraError.kind !== 'insecure' && (
                   <button
                     type="button"
-                    onClick={() => void startScanner({ facing: facingPreference })}
-                    className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-white border border-slate-700"
+                    disabled={starting}
+                    onClick={() => void startScanner({ facing: facingPreference, isRetry: true })}
+                    className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white disabled:opacity-60 transition-colors"
                   >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    Retry camera
+                    <RefreshCw className={`w-4 h-4 ${starting ? 'animate-spin' : ''}`} />
+                    {t('scanner.retryCamera')}
                   </button>
                 )}
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
                   disabled={photoBusy}
-                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white disabled:opacity-60"
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-white border border-slate-700 disabled:opacity-60 transition-colors"
                 >
                   {photoBusy ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <Loader2 className="w-4 h-4 animate-spin" />
                   ) : (
-                    <ImageUp className="w-3.5 h-3.5" />
+                    <ImageUp className="w-4 h-4 text-emerald-400" />
                   )}
-                  Scan from photo
+                  {t('scanner.scanFromPhoto')}
                 </button>
               </div>
+
+              {cameraError.kind === 'denied' && cameraError.permissionState !== 'prompt' && (
+                <div className="w-full max-w-sm mt-1">
+                  <button
+                    type="button"
+                    aria-expanded={showSettingsHelp}
+                    onClick={() => setShowSettingsHelp((prev) => !prev)}
+                    className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3 text-xs font-medium text-amber-300 hover:text-amber-200 underline underline-offset-2"
+                  >
+                    <HelpCircle className="w-3.5 h-3.5" />
+                    {showSettingsHelp ? t('scanner.hideSettingsHelp') : t('scanner.showSettingsHelp')}
+                  </button>
+
+                  {showSettingsHelp && (
+                    <div className="mt-2 rounded-xl bg-slate-900 border border-slate-800 p-3.5 text-left text-[11px] text-slate-300 space-y-2 leading-relaxed">
+                      <p className="font-semibold text-white">{t('scanner.settingsHeading')}</p>
+                      <ul className="space-y-1.5 list-disc pl-4">
+                        <li>
+                          <span className="text-white font-medium">Chrome (Android):</span> Tap the
+                          lock or settings icon in the address bar → <span className="text-white">Permissions</span> →{' '}
+                          <span className="text-white">Camera</span> → <span className="text-white">Allow</span>.
+                        </li>
+                        <li>
+                          <span className="text-white font-medium">Safari (iPhone):</span> Tap{' '}
+                          <span className="text-white">AA</span> / page menu →{' '}
+                          <span className="text-white">Website Settings</span> →{' '}
+                          <span className="text-white">Camera</span> → <span className="text-white">Allow</span>.
+                        </li>
+                        <li>
+                          <span className="text-white font-medium">Installed App / WebView:</span>{' '}
+                          Phone <span className="text-white">Settings</span> →{' '}
+                          <span className="text-white">Apps</span> → select browser/app →{' '}
+                          <span className="text-white">Permissions</span> → <span className="text-white">Camera</span>.
+                        </li>
+                      </ul>
+                      <p className="text-emerald-300 pt-0.5">{t('scanner.settingsFooter')}</p>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -832,7 +876,7 @@ export function CameraBarcodeScanner({
                     }}
                     className="h-8 px-2.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-semibold whitespace-nowrap shrink-0"
                   >
-                    {lastFeedback.quickAddLabel || 'Quick Add'}
+                    {lastFeedback.quickAddLabel || t('scanner.quickAdd')}
                   </button>
                 )}
               </div>
@@ -856,31 +900,31 @@ export function CameraBarcodeScanner({
         )}
 
         {/* Footer Controls */}
-        <div className="px-4 py-3 bg-slate-900 border-t border-slate-800 flex items-center justify-between gap-2.5 shrink-0">
+        <div className="px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-slate-900 border-t border-slate-800 flex items-center justify-between gap-2.5 shrink-0">
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
             disabled={photoBusy}
-            className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-100 border border-slate-700 disabled:opacity-60 whitespace-nowrap"
+            className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-100 border border-slate-700 disabled:opacity-60 whitespace-nowrap"
           >
             {photoBusy ? (
               <Loader2 className="w-4 h-4 animate-spin" />
             ) : (
               <ImageUp className="w-4 h-4 text-emerald-400" />
             )}
-            Scan from photo
+            {t('scanner.scanFromPhoto')}
           </button>
 
           <button
             type="button"
             onClick={onClose}
-            className={`h-10 px-4 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${
+            className={`min-h-[44px] px-4 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${
               mode === 'continuous'
                 ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
                 : 'bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700'
             }`}
           >
-            {mode === 'continuous' ? 'Done / Back' : 'Cancel'}
+            {mode === 'continuous' ? t('scanner.doneBack') : t('common.cancel')}
           </button>
         </div>
       </div>

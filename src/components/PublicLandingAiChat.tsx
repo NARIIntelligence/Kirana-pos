@@ -12,6 +12,7 @@ import type {
   PublicAiActionTarget,
   PublicCatalogSearchMatch,
 } from '../utils/publicCatalogSanitizer';
+import { useLanguage } from '../i18n/LanguageContext';
 import { formatINR } from '../utils/format';
 import { SafeMarkdown } from './manufacturer/SafeMarkdown';
 import { buildContextualLoadingText } from '../utils/aiIntent';
@@ -30,12 +31,12 @@ interface ChatMessage {
 
 export interface PublicAiHandlers {
   onRetailerSignup: () => void;
-  onManufacturerOnboard: () => void;
-  onManufacturerLanding: () => void;
-  onPartnerProgram: () => void;
+  onManufacturerOnboard?: () => void;
+  onManufacturerLanding?: () => void;
+  onPartnerProgram?: () => void;
 }
 
-const STARTER_CHIPS = [
+const MANUFACTURER_STARTER_CHIPS = [
   'Which HUL, ITC, Dabur & Fortune Foods items are on the Global Catalog?',
   'How does a small kirana shop start billing in 5 minutes?',
   'How do FMCG brands get pincode-wise sales & MRP compliance data?',
@@ -45,6 +46,7 @@ const STARTER_CHIPS = [
 
 interface PublicLandingAiChatProps {
   handlers: PublicAiHandlers;
+  variant?: 'retailer' | 'manufacturer';
   externalPrompt?: { id: number; text: string } | null;
   onConsumeExternalPrompt?: () => void;
   dark?: boolean;
@@ -53,25 +55,44 @@ interface PublicLandingAiChatProps {
 
 export function PublicLandingAiChat({
   handlers,
+  variant = 'retailer',
   externalPrompt,
   onConsumeExternalPrompt,
   dark = false,
   isPreview = false,
 }: PublicLandingAiChatProps) {
+  const { lang, t } = useLanguage();
+  const isRetailer = variant === 'retailer';
+  const starterChips = isRetailer
+    ? [t('ai.chip1'), t('ai.chip2'), t('ai.chip3'), t('ai.chip4'), t('ai.chip5')]
+    : MANUFACTURER_STARTER_CHIPS;
+  const welcomeCopy = isRetailer
+    ? t('ai.welcome')
+    : 'Hi! I’m the **QuickBill Universal AI Assistant**. Ask me about listed Indian FMCG houses (HUL, ITC, Dabur, P&G, Colgate, Fortune Foods), official MRPs, retailer POS setup, reseller commissions, or how our Privacy Firewall protects store data.';
+
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [input, setInput] = useState('');
   const [embeddedInput, setEmbeddedInput] = useState('');
   const [loading, setLoading] = useState(false);
-  const [loadingLabel, setLoadingLabel] = useState('Checking live catalog...');
+  const [loadingLabel, setLoadingLabel] = useState(t('ai.loading'));
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       id: 'welcome',
       role: 'assistant',
-      content:
-        'Hi! I’m the **QuickBill Universal AI Assistant**. Ask me about listed Indian FMCG houses (HUL, ITC, Dabur, P&G, Colgate, Fortune Foods), official MRPs, retailer POS setup, reseller commissions, or how our Privacy Firewall protects store data.',
-      followUpQuestions: STARTER_CHIPS.slice(0, 3),
+      content: welcomeCopy,
+      followUpQuestions: starterChips.slice(0, 3),
     },
   ]);
+
+  useEffect(() => {
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === 'welcome'
+          ? { ...m, content: welcomeCopy, followUpQuestions: starterChips.slice(0, 3) }
+          : m,
+      ),
+    );
+  }, [lang, isRetailer, welcomeCopy]);
 
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -85,9 +106,21 @@ export function PublicLandingAiChat({
     if (isPreview) return;
     setDrawerOpen(false);
     if (target === 'retailer_signup') handlers.onRetailerSignup();
-    else if (target === 'manufacturer_onboard') handlers.onManufacturerOnboard();
-    else if (target === 'manufacturer_landing') handlers.onManufacturerLanding();
-    else if (target === 'partner_program') handlers.onPartnerProgram();
+    else if (target === 'manufacturer_onboard' && !isRetailer) handlers.onManufacturerOnboard?.();
+    else if (target === 'manufacturer_landing' && !isRetailer) handlers.onManufacturerLanding?.();
+    else if (target === 'partner_program') handlers.onPartnerProgram?.();
+  };
+
+  const canRenderAction = (action?: PublicAiActionTarget): action is PublicAiActionTarget => {
+    if (!action) return false;
+    if (
+      isRetailer &&
+      (action.target === 'manufacturer_onboard' || action.target === 'manufacturer_landing')
+    ) {
+      return false;
+    }
+    if (action.target === 'partner_program' && !handlers.onPartnerProgram) return false;
+    return true;
   };
 
   const sendQuestion = async (rawQuestion: string) => {
@@ -110,14 +143,14 @@ export function PublicLandingAiChat({
       .map((m) => ({ role: m.role, content: m.content.slice(0, 600) }));
 
     setMessages((prev) => [...prev, userMsg]);
-    setLoadingLabel(buildContextualLoadingText(clean, 'public'));
+    setLoadingLabel(lang === 'en' ? buildContextualLoadingText(clean, 'public') : t('ai.loading'));
     setLoading(true);
 
     try {
       const res = await fetch('/api/public/ai-assistant', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: clean, history }),
+        body: JSON.stringify({ message: clean, history, audience: variant, lang }),
       });
 
       interface PublicAiApiPayload {
@@ -139,8 +172,7 @@ export function PublicLandingAiChat({
 
       if (!res.ok || !parsed?.answerMarkdown) {
         const errText =
-          parsed?.error ||
-          `Unable to reach the assistant right now (HTTP ${res.status}). Please retry in a moment.`;
+          parsed?.error || t('ai.unavailableError', { status: res.status });
         setMessages((prev) => [
           ...prev,
           {
@@ -155,7 +187,7 @@ export function PublicLandingAiChat({
 
       const answerText = parsed.answerMarkdown;
       const matches = parsed.catalogMatches;
-      const action = parsed.suggestedAction;
+      const action = canRenderAction(parsed.suggestedAction) ? parsed.suggestedAction : undefined;
       const followUps = parsed.followUpQuestions;
       const latencyMs = typeof parsed.latencyMs === 'number' ? parsed.latencyMs : undefined;
       const cached = Boolean(parsed.cached);
@@ -179,7 +211,7 @@ export function PublicLandingAiChat({
         {
           id: `e-${Date.now()}`,
           role: 'assistant',
-          content: 'Network error while reaching QuickBill AI. Please check your connection and retry.',
+          content: t('ai.networkError'),
           error: true,
         },
       ]);
@@ -201,13 +233,13 @@ export function PublicLandingAiChat({
       <section
         id="public-ai"
         className={`scroll-mt-20 py-14 sm:py-16 border-b ${
-          dark ? 'bg-[#0F172A] border-slate-800 text-white' : 'bg-slate-50 border-slate-200 text-slate-900'
+          dark ? 'bg-[#0F172A] border-slate-800 text-white' : 'bg-white border-slate-200 text-slate-900'
         }`}
       >
         <div className="max-w-4xl mx-auto px-4 sm:px-6">
           <div
-            className={`rounded-2xl border p-6 sm:p-8 ${
-              dark ? 'bg-slate-900 border-slate-700' : 'bg-white border-slate-200 shadow-sm'
+            className={`rounded-xl border p-6 sm:p-8 ${
+              dark ? 'bg-slate-900 border-slate-700' : 'bg-slate-50 border-slate-200'
             }`}
           >
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -217,23 +249,23 @@ export function PublicLandingAiChat({
                 </span>
                 <div>
                   <h2 className="text-lg sm:text-xl font-bold tracking-tight">
-                    Ask QuickBill Universal AI
+                    {isRetailer ? t('ai.title') : 'Ask QuickBill Universal AI'}
                   </h2>
-                  <p className={`text-xs mt-0.5 ${dark ? 'text-slate-400' : 'text-slate-500'}`}>
-                    Live catalog lookups, MRP checks, POS setup, reseller commissions &amp; privacy FAQs.
+                  <p className={`text-xs mt-0.5 ${dark ? 'text-slate-400' : 'text-slate-600'}`}>
+                    {isRetailer
+                      ? t('ai.subtitle')
+                      : 'Live catalog lookups, MRP checks, POS setup, reseller commissions & privacy FAQs.'}
                   </p>
                 </div>
               </div>
-              <span
-                className={`inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-1 rounded-md border ${
-                  dark
-                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                    : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              <div
+                className={`inline-flex items-center gap-1.5 text-xs font-medium ${
+                  dark ? 'text-emerald-300' : 'text-emerald-800'
                 }`}
               >
-                <ShieldCheck className="w-3.5 h-3.5" />
-                Public Mode · Zero Sales Data Exposed
-              </span>
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                <span>{t('ai.privacyBadge')}</span>
+              </div>
             </div>
 
             <form
@@ -244,7 +276,7 @@ export function PublicLandingAiChat({
               className="mt-5 flex flex-col sm:flex-row gap-2.5"
             >
               <label htmlFor="embedded-public-ai-input" className="sr-only">
-                Ask QuickBill AI a question
+                {t('ai.title')}
               </label>
               <input
                 id="embedded-public-ai-input"
@@ -253,25 +285,29 @@ export function PublicLandingAiChat({
                 disabled={isPreview}
                 value={embeddedInput}
                 onChange={(e) => setEmbeddedInput(e.target.value)}
-                placeholder="Ask about HUL, ITC, Dabur SKUs, retailer setup, pricing, or privacy..."
-                className={`flex-1 h-11 px-4 text-sm rounded-xl border outline-none focus:border-emerald-600 ${
+                placeholder={
+                  isRetailer
+                    ? t('ai.placeholder')
+                    : 'Ask about HUL, ITC, Dabur SKUs, retailer setup, pricing, or privacy...'
+                }
+                className={`flex-1 h-11 px-4 text-sm rounded-lg border outline-none focus:border-emerald-600 ${
                   dark
                     ? 'bg-slate-950 border-slate-700 text-white placeholder:text-slate-500'
-                    : 'bg-slate-50 border-slate-300 text-slate-900 placeholder:text-slate-400 focus:bg-white'
+                    : 'bg-white border-slate-300 text-slate-900 placeholder:text-slate-400'
                 }`}
               />
               <button
                 type="submit"
                 disabled={isPreview || loading || !embeddedInput.trim()}
-                className="h-11 px-5 inline-flex items-center justify-center gap-2 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:bg-emerald-400 rounded-xl transition-colors whitespace-nowrap shrink-0"
+                className="h-11 px-5 inline-flex items-center justify-center gap-2 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:bg-emerald-400 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 <Send className="w-4 h-4" />
-                Ask AI
+                {t('ai.askButton')}
               </button>
             </form>
 
             <div className="mt-4 flex flex-wrap gap-2">
-              {STARTER_CHIPS.map((chip) => (
+              {starterChips.map((chip) => (
                 <button
                   key={chip}
                   type="button"
@@ -280,7 +316,7 @@ export function PublicLandingAiChat({
                   className={`px-3 py-1.5 text-left text-xs rounded-lg border transition-colors disabled:opacity-50 ${
                     dark
                       ? 'bg-slate-800 border-slate-700 text-slate-200 hover:border-emerald-500/60'
-                      : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-emerald-50 hover:border-emerald-300 hover:text-emerald-900'
+                      : 'bg-white border-slate-200 text-slate-700 hover:bg-emerald-50 hover:border-emerald-300 hover:text-emerald-900'
                   }`}
                 >
                   {chip}
@@ -305,11 +341,17 @@ export function PublicLandingAiChat({
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 text-sm font-semibold">
                     <Sparkles className="w-4 h-4 text-emerald-400 shrink-0" />
-                    <span className="truncate">QuickBill AI Assistant</span>
+                    <span className="truncate">
+                      {isRetailer ? t('ai.drawerTitle') : 'QuickBill AI Assistant'}
+                    </span>
                   </div>
                   <div className="mt-0.5 text-[11px] text-emerald-300 flex items-center gap-1">
                     <ShieldCheck className="w-3 h-3 shrink-0" />
-                    <span>Public Mode · Zero Sales Data Exposed</span>
+                    <span>
+                      {isRetailer
+                        ? t('ai.privacyBadge')
+                        : 'Public Mode · Zero Sales Data Exposed'}
+                    </span>
                   </div>
                 </div>
                 <button
@@ -350,7 +392,7 @@ export function PublicLandingAiChat({
                                 {msg.latencyMs < 100
                                   ? `${msg.latencyMs}ms`
                                   : `${(msg.latencyMs / 1000).toFixed(1)}s`}{' '}
-                                · {msg.cached ? 'Cached' : 'Fast Mode'}
+                                · {msg.cached ? t('ai.cached') : t('ai.fastMode')}
                               </span>
                             </div>
                           )}
@@ -434,7 +476,11 @@ export function PublicLandingAiChat({
                   maxLength={600}
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
-                  placeholder="Ask about catalog SKUs, MRP, or setup..."
+                  placeholder={
+                    isRetailer
+                      ? t('ai.placeholderShort')
+                      : 'Ask about catalog SKUs, MRP, or setup...'
+                  }
                   className="flex-1 h-9 px-3 text-xs bg-slate-50 border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 outline-none focus:border-emerald-700 focus:bg-white"
                 />
                 <button
@@ -455,7 +501,9 @@ export function PublicLandingAiChat({
             className="h-11 px-4 inline-flex items-center gap-2 text-xs sm:text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 border border-slate-700 rounded-full shadow-lg transition-colors whitespace-nowrap"
           >
             <MessageSquareText className="w-4 h-4 text-emerald-400" />
-            <span>{drawerOpen ? 'Hide AI' : 'Ask QuickBill AI'}</span>
+            <span>
+              {drawerOpen ? t('ai.hideAssistant') : isRetailer ? t('ai.openAssistant') : 'Ask QuickBill AI'}
+            </span>
           </button>
         </div>
       )}

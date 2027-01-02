@@ -9,6 +9,7 @@ import {
   isValidIndiaPincode,
   type IndiaPincodeDetail,
 } from '../../utils/pincodeApi';
+import { useLanguage } from '../../i18n/LanguageContext';
 
 interface ProfileTabProps {
   profile: UserProfile;
@@ -43,6 +44,7 @@ function toFormState(profile: UserProfile): RetailerProfileInput {
 }
 
 export function ProfileTab({ profile, onSaveProfile, onNotify }: ProfileTabProps) {
+  const { t } = useLanguage();
   const [form, setForm] = useState<RetailerProfileInput>(() => toFormState(profile));
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState('');
@@ -144,7 +146,7 @@ export function ProfileTab({ profile, onSaveProfile, onNotify }: ProfileTabProps
     try {
       const saved = await onSaveProfile(validated.data);
       setForm(saved);
-      onNotify('success', 'Shop profile saved and synced to thermal receipts.');
+      onNotify('success', t('profile.toastSaved'));
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to save shop profile.';
       setFormError(message);
@@ -162,9 +164,9 @@ export function ProfileTab({ profile, onSaveProfile, onNotify }: ProfileTabProps
     <div className="space-y-6">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <div>
-          <h1 className="text-xl font-semibold text-slate-900">Shop Profile &amp; Receipt Setup</h1>
+          <h1 className="text-xl font-semibold text-slate-900">{t('profile.title')}</h1>
           <p className="text-sm text-slate-500 mt-0.5">
-            Update your store details here—all changes print automatically on your 80mm thermal receipts.
+            {t('profile.subtitle')}
           </p>
         </div>
       </div>
@@ -175,19 +177,19 @@ export function ProfileTab({ profile, onSaveProfile, onNotify }: ProfileTabProps
           <div className="bg-white border border-slate-200 rounded-xl p-5">
             <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-500">
               <Store className="w-3.5 h-3.5 text-emerald-700" />
-              Account Details (Read-Only)
+              {t('profile.accountDetails')}
             </div>
             <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
               <div>
-                <div className="text-xs text-slate-500">Registered Email</div>
+                <div className="text-xs text-slate-500">{t('profile.registeredEmail')}</div>
                 <div className="mt-0.5 font-medium text-slate-900 break-all">
                   {profile.email || '—'}
                 </div>
               </div>
               <div>
-                <div className="text-xs text-slate-500">Account Plan</div>
+                <div className="text-xs text-slate-500">{t('profile.accountPlan')}</div>
                 <div className="mt-0.5 font-semibold text-emerald-700">
-                  Retailer — Lifetime Free
+                  {t('profile.planValue')}
                 </div>
               </div>
             </div>
@@ -198,7 +200,7 @@ export function ProfileTab({ profile, onSaveProfile, onNotify }: ProfileTabProps
             className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4"
             noValidate
           >
-            <div className="text-sm font-semibold text-slate-900">Store &amp; Receipt Details</div>
+            <div className="text-sm font-semibold text-slate-900">{t('profile.storeDetails')}</div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="sm:col-span-2">
@@ -206,14 +208,14 @@ export function ProfileTab({ profile, onSaveProfile, onNotify }: ProfileTabProps
                   htmlFor="profile-shop-name"
                   className="block text-xs font-medium text-slate-700 mb-1"
                 >
-                  Shop Name <span className="text-red-600">*</span>
+                  {t('profile.shopName')} <span className="text-red-600">*</span>
                 </label>
                 <input
                   id="profile-shop-name"
                   type="text"
                   value={form.shopName}
                   onChange={(e) => setForm((p) => ({ ...p, shopName: e.target.value }))}
-                  placeholder="e.g. Sharma Kirana & General Store"
+                  placeholder={t('profile.shopNamePlaceholder')}
                   className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-emerald-700 outline-none"
                 />
               </div>
@@ -223,14 +225,14 @@ export function ProfileTab({ profile, onSaveProfile, onNotify }: ProfileTabProps
                   htmlFor="profile-owner-name"
                   className="block text-xs font-medium text-slate-700 mb-1"
                 >
-                  Owner Name
+                  {t('profile.ownerName')}
                 </label>
                 <input
                   id="profile-owner-name"
                   type="text"
                   value={form.ownerName}
                   onChange={(e) => setForm((p) => ({ ...p, ownerName: e.target.value }))}
-                  placeholder="Store owner name"
+                  placeholder={t('profile.ownerNamePlaceholder')}
                   className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-emerald-700 outline-none"
                 />
               </div>
@@ -240,14 +242,14 @@ export function ProfileTab({ profile, onSaveProfile, onNotify }: ProfileTabProps
                   htmlFor="profile-phone"
                   className="block text-xs font-medium text-slate-700 mb-1"
                 >
-                  Mobile / Phone Number
+                  {t('profile.phone')}
                 </label>
                 <input
                   id="profile-phone"
                   type="tel"
                   value={form.phone}
                   onChange={(e) => setForm((p) => ({ ...p, phone: e.target.value }))}
-                  placeholder="10-digit mobile number"
+                  placeholder={t('profile.phonePlaceholder')}
                   className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-emerald-700 outline-none"
                 />
               </div>
@@ -257,7 +259,7 @@ export function ProfileTab({ profile, onSaveProfile, onNotify }: ProfileTabProps
                   htmlFor="profile-category"
                   className="block text-xs font-medium text-slate-700 mb-1"
                 >
-                  Shop Category
+                  {t('profile.category')}
                 </label>
                 <select
                   id="profile-category"
@@ -267,7 +269,7 @@ export function ProfileTab({ profile, onSaveProfile, onNotify }: ProfileTabProps
                   }
                   className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:border-emerald-700 outline-none"
                 >
-                  <option value="">Select category</option>
+                  <option value="">{t('profile.selectCategory')}</option>
                   {SHOP_CATEGORIES.map((cat) => (
                     <option key={cat} value={cat}>
                       {cat}
@@ -281,14 +283,14 @@ export function ProfileTab({ profile, onSaveProfile, onNotify }: ProfileTabProps
                   htmlFor="profile-gstin"
                   className="block text-xs font-medium text-slate-700 mb-1"
                 >
-                  GSTIN (Optional)
+                  {t('profile.gstin')}
                 </label>
                 <input
                   id="profile-gstin"
                   type="text"
                   value={form.gstin}
                   onChange={(e) => setForm((p) => ({ ...p, gstin: e.target.value.toUpperCase() }))}
-                  placeholder="15-character GSTIN"
+                  placeholder={t('profile.gstinPlaceholder')}
                   className="w-full h-10 px-3 text-sm font-mono uppercase bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 placeholder:normal-case focus:border-emerald-700 outline-none"
                 />
               </div>
@@ -298,14 +300,14 @@ export function ProfileTab({ profile, onSaveProfile, onNotify }: ProfileTabProps
                   htmlFor="profile-address"
                   className="block text-xs font-medium text-slate-700 mb-1"
                 >
-                  Shop Address
+                  {t('profile.address')}
                 </label>
                 <input
                   id="profile-address"
                   type="text"
                   value={form.address}
                   onChange={(e) => setForm((p) => ({ ...p, address: e.target.value }))}
-                  placeholder="Shop no., street, landmark"
+                  placeholder={t('profile.addressPlaceholder')}
                   className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-emerald-700 outline-none"
                 />
               </div>
@@ -315,7 +317,7 @@ export function ProfileTab({ profile, onSaveProfile, onNotify }: ProfileTabProps
                   htmlFor="profile-state"
                   className="block text-xs font-medium text-slate-700 mb-1"
                 >
-                  State / UT
+                  {t('profile.state')}
                 </label>
                 <select
                   id="profile-state"
@@ -323,7 +325,7 @@ export function ProfileTab({ profile, onSaveProfile, onNotify }: ProfileTabProps
                   onChange={(e) => setForm((p) => ({ ...p, state: e.target.value }))}
                   className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:border-emerald-700 outline-none"
                 >
-                  <option value="">Select state</option>
+                  <option value="">{t('profile.selectState')}</option>
                   {INDIAN_STATES.map((st) => (
                     <option key={st} value={st}>
                       {st}
@@ -337,14 +339,14 @@ export function ProfileTab({ profile, onSaveProfile, onNotify }: ProfileTabProps
                   htmlFor="profile-city"
                   className="block text-xs font-medium text-slate-700 mb-1"
                 >
-                  City
+                  {t('profile.city')}
                 </label>
                 <input
                   id="profile-city"
                   type="text"
                   value={form.city}
                   onChange={(e) => setForm((p) => ({ ...p, city: e.target.value }))}
-                  placeholder="e.g. Lucknow"
+                  placeholder={t('profile.cityPlaceholder')}
                   className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-emerald-700 outline-none"
                 />
               </div>
@@ -354,7 +356,7 @@ export function ProfileTab({ profile, onSaveProfile, onNotify }: ProfileTabProps
                   htmlFor="profile-pincode"
                   className="block text-xs font-medium text-slate-700 mb-1"
                 >
-                  Pincode <span className="text-slate-400">(auto-detects City &amp; State)</span>
+                  {t('profile.pincode')} <span className="text-slate-400">{t('profile.pincodeHint')}</span>
                 </label>
                 <input
                   id="profile-pincode"
@@ -372,13 +374,13 @@ export function ProfileTab({ profile, onSaveProfile, onNotify }: ProfileTabProps
                       };
                     });
                   }}
-                  placeholder="6-digit pincode"
+                  placeholder={t('profile.pincodePlaceholder')}
                   className="w-full h-10 px-3 text-sm font-mono bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 placeholder:font-sans focus:border-emerald-700 outline-none"
                 />
                 {pinLookup.status === 'loading' && (
                   <p className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] text-slate-500">
                     <Loader2 className="w-3 h-3 animate-spin" />
-                    Looking up locality, district, and state...
+                    {t('profile.pincodeLoading')}
                   </p>
                 )}
                 {resolvedDetail && resolvedLabel && (
@@ -399,14 +401,14 @@ export function ProfileTab({ profile, onSaveProfile, onNotify }: ProfileTabProps
                         }
                         className="px-2 py-0.5 text-[11px] font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded transition-colors"
                       >
-                        Auto-fill City &amp; State
+                        {t('profile.autoFillCityState')}
                       </button>
                     )}
                   </div>
                 )}
                 {pinLookup.status === 'unavailable' && (
                   <p className="mt-1.5 text-[11px] text-slate-500">
-                    Postal locality lookup unavailable right now — enter City &amp; State manually.
+                    {t('profile.pincodeUnavailable')}
                   </p>
                 )}
               </div>
@@ -416,14 +418,14 @@ export function ProfileTab({ profile, onSaveProfile, onNotify }: ProfileTabProps
                   htmlFor="profile-footer"
                   className="block text-xs font-medium text-slate-700 mb-1"
                 >
-                  Receipt Footer Message
+                  {t('profile.footerLabel')}
                 </label>
                 <input
                   id="profile-footer"
                   type="text"
                   value={form.receiptFooter}
                   onChange={(e) => setForm((p) => ({ ...p, receiptFooter: e.target.value }))}
-                  placeholder="Thank you for shopping with us!"
+                  placeholder={t('profile.footerPlaceholder')}
                   className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-emerald-700 outline-none"
                 />
               </div>
@@ -445,7 +447,7 @@ export function ProfileTab({ profile, onSaveProfile, onNotify }: ProfileTabProps
                 className="h-10 px-5 inline-flex items-center gap-2 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:bg-emerald-400 rounded-lg transition-colors whitespace-nowrap"
               >
                 <Save className="w-4 h-4" />
-                {saving ? 'Saving...' : 'Save Profile'}
+                {saving ? t('common.saving') : t('profile.saveBtn')}
               </button>
             </div>
           </form>
@@ -455,17 +457,17 @@ export function ProfileTab({ profile, onSaveProfile, onNotify }: ProfileTabProps
         <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 sm:p-6">
           <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-500">
             <Receipt className="w-3.5 h-3.5 text-emerald-700" />
-            Live Thermal Receipt Preview (80mm)
+            {t('profile.previewHeading')}
           </div>
           <p className="mt-1 text-xs text-slate-500">
-            Preview updates live as you edit your shop header and footer details.
+            {t('profile.previewDesc')}
           </p>
 
           <div className="mt-4 bg-slate-100 border border-slate-200 rounded-lg p-4 flex justify-center">
             <div className="w-full max-w-[300px] bg-white border border-slate-300 rounded-sm p-4 font-mono text-slate-900 shadow-xs">
               <div className="text-center border-b border-dashed border-slate-400 pb-2.5 mb-2.5">
                 <div className="text-sm font-bold tracking-tight break-words">
-                  {form.shopName.trim() || 'Retail Store'}
+                  {form.shopName.trim() || t('receipt.retailStore')}
                 </div>
                 {form.address.trim() && (
                   <div className="text-[11px] text-slate-700 leading-snug mt-0.5 break-words">
@@ -477,34 +479,34 @@ export function ProfileTab({ profile, onSaveProfile, onNotify }: ProfileTabProps
                 )}
                 {form.phone.trim() && (
                   <div className="text-[11px] text-slate-700 leading-snug">
-                    Ph: {form.phone.trim()}
+                    {t('receipt.ph')}: {form.phone.trim()}
                   </div>
                 )}
                 {form.gstin.trim() && (
                   <div className="text-[11px] text-slate-700 leading-snug">
-                    GSTIN: {form.gstin.trim().toUpperCase()}
+                    {t('receipt.gstin')}: {form.gstin.trim().toUpperCase()}
                   </div>
                 )}
-                <div className="text-[11px] font-semibold mt-1.5">TAX / RETAIL CASH MEMO</div>
+                <div className="text-[11px] font-semibold mt-1.5">{t('receipt.cashMemo')}</div>
               </div>
 
               <div className="text-[11px] text-slate-500 space-y-1 border-b border-dashed border-slate-400 pb-2.5 mb-2.5">
                 <div className="flex justify-between">
-                  <span>Bill No:</span>
+                  <span>{t('receipt.billNo')}:</span>
                   <span>QB-XXXX</span>
                 </div>
                 <div className="flex justify-between">
-                  <span>Payment:</span>
-                  <span>Cash / UPI / Card</span>
+                  <span>{t('receipt.payment')}:</span>
+                  <span>{`${t('common.cash')} / ${t('common.upi')} / ${t('common.card')}`}</span>
                 </div>
               </div>
 
               <div className="py-3 text-center text-[11px] text-slate-400 border-b border-dashed border-slate-400 mb-2.5">
-                [ Scanned POS items &amp; grand total ]
+                {t('profile.previewItems')}
               </div>
 
               <div className="text-center text-[11px] text-slate-800 pt-0.5 break-words">
-                {form.receiptFooter.trim() || 'Thank you for shopping with us!'}
+                {form.receiptFooter.trim() || t('receipt.thankYou')}
               </div>
             </div>
           </div>

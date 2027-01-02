@@ -940,6 +940,7 @@ export function ManufacturerLandingPage({
 
         {/* Public Universal AI Assistant (Embedded + Floating Bubble) */}
         <PublicLandingAiChat
+          variant="manufacturer"
           isPreview={isPreview}
           externalPrompt={aiPromptRequest}
           onConsumeExternalPrompt={() => setAiPromptRequest(null)}

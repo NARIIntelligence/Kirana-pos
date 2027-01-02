@@ -154,6 +154,9 @@ test('sanitizePublicChatInput clamps length and history turns strictly', () => {
   assert.equal(parsed.message.length, 600);
   assert.equal(parsed.history.length, 6);
   assert.equal(parsed.history[0]?.content.length, 600);
+  assert.equal(parsed.audience, 'retailer');
+  assert.equal(sanitizePublicChatInput({ message: 'hi', audience: 'manufacturer' })?.audience, 'manufacturer');
+  assert.equal(sanitizePublicChatInput({ message: 'hi', audience: 'invalid' })?.audience, 'retailer');
   assert.equal(sanitizePublicChatInput({ message: '   ' }), null);
 });
 

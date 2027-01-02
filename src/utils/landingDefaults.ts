@@ -6,98 +6,93 @@ const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export const DEFAULT_LANDING_CONFIG: LandingPageConfig = {
   brand: {
     appName: 'QuickBill POS',
-    tagline: 'Simple Retail POS · Global Manufacturer Catalog',
-    supportEmail: 'catalog@quickbillpos.in',
+    tagline: 'Fast Barcode & Loose-Item POS for Indian Retail Shops',
+    supportEmail: 'support@quickbillpos.in',
     supportWhatsapp: '+91 98765 43210',
-    footerText: 'Fast Barcode POS Billing · Global Manufacturer Catalog',
+    footerText: 'Built for Indian Kirana, Cosmetics, General Stores & Mini-Marts',
   },
   announcement: {
     enabled: false,
     text: '',
   },
   hero: {
-    badge: 'Just ₹99/month • Save 10% on Yearly Plan',
-    headline: 'Fast Barcode POS Billing Powered by One Global Product Catalog.',
+    badge: 'Built for Kirana, Cosmetics & Retail Counters',
+    headline: 'Fast Barcode & Loose-Item POS Billing for Your Retail Shop.',
     subheadline:
-      'Built for Kirana, Cosmetics, FMCG & small retail shops. Scan barcodes, bill in seconds, track wholesale profit & loss—with simple UPI monthly or yearly plans. Manufacturers list once; every retailer bills effortlessly.',
-    primaryCta: 'Start Retailer Account',
-    secondaryCta: 'List Your Brand / Share Product Excel',
+      'Scan packed goods with your phone camera or USB scanner, auto-calculate loose items like Atta, Maida & Oil in grams or kg, print 80mm thermal receipts or share bills on WhatsApp, and track wholesale stock & daily Profit & Loss.',
+    primaryCta: 'Start Free as Retailer',
+    secondaryCta: 'Explore POS Features',
   },
   retailers: {
     visible: true,
-    badge: 'For Retailers — Kirana, Cosmetics, FMCG & General Stores',
-    title: 'Everything You Need at the Billing Counter — Simple & Affordable',
+    badge: 'For Indian Kirana, Cosmetics, General Stores & Mini-Marts',
+    title: 'Everything Your Billing Counter Needs — Fast, Simple & Mobile-Ready',
     subtitle:
-      'Open your counter in under a minute. Activate with instant UPI payment and stream verified products straight from the live global catalog.',
+      'Start billing in under 2 minutes with a pre-loaded barcode catalog, built-in loose weight calculation, automatic stock deduction, and live daily Profit & Loss.',
     items: [
       {
         id: 'ret-1',
-        title: 'Pre-Loaded Global Product List',
+        title: 'Camera & USB Barcode Scanning',
         description:
-          'Stop typing thousands of product names, MRPs, and barcodes manually—items from manufacturers are ready to scan immediately.',
+          'Scan packed goods immediately with your phone camera or any USB/Bluetooth hardware scanner—thousands of Indian grocery, FMCG, and cosmetics barcodes are pre-loaded.',
       },
       {
         id: 'ret-2',
-        title: 'Instant USB & Barcode Billing',
+        title: 'Loose & Weight Billing (g / kg / ml / ltr)',
         description:
-          'Plug in any barcode scanner, scan items, adjust quantity with keyboard shortcuts, and print 80mm thermal receipts in seconds.',
+          'Bill Atta, Maida, Rava, Sugar, Dal, or Oil effortlessly. Type "Maida 250 g" or "Oil 250 ml" to auto-calculate exact rupee totals and deduct fractional stock.',
       },
       {
         id: 'ret-3',
-        title: 'Your Own Selling Prices',
+        title: '80mm Thermal Receipts & WhatsApp Share',
         description:
-          'Keep full control over your shop’s selling price and stock levels while global MRP updates flow live from the catalog.',
+          'Print crisp 80mm thermal cash memos or A4 invoices in one tap, or enter an optional customer mobile number to share itemized bills directly on WhatsApp.',
       },
       {
         id: 'ret-4',
-        title: 'Wholesale Bills & Stock Auto-Update',
+        title: 'Wholesale Purchase & Stock Control',
         description:
-          'Record distributor purchase invoices and automatically increment on-hand inventory and wholesale unit costs.',
+          'Log distributor invoices to automatically update stock quantities and purchase costs, set your own selling prices, and keep loose and custom inventory synced.',
       },
       {
         id: 'ret-5',
-        title: 'Live Profit & Loss',
+        title: 'Live Daily Profit & Loss Tracking',
         description:
-          'Know your exact revenue, cost of goods sold, and net margin across Cash, UPI, and Card bills for any date range.',
+          'Track Cash, UPI, and Card sales, cost of goods sold, and real net store profit across today, this month, or any custom date range.',
       },
       {
         id: 'ret-6',
-        title: 'Fast & Installable Web App',
+        title: 'Phone, Tablet & Desktop Ready',
         description:
-          'Works smoothly on Desktop and Android with local offline caching, thermal print formatting, and zero setup overhead.',
+          'Install as a lightweight mobile-first web app with offline-resilient catalog sync so your counter keeps moving smoothly on any device.',
       },
     ],
   },
   manufacturers: {
-    visible: true,
-    badge: 'For Manufacturers & Brands',
-    title: 'Get Your Products Ready at Every Retail Billing Counter — At Zero Cost.',
-    subtitle:
-      'No login accounts to maintain, no technical setup, no listing fees. Simply share your official product Excel sheet once—our team lists it to our global catalog so every retailer using QuickBill can scan and bill your products from day one.',
+    visible: false,
+    badge: 'Catalog Reference',
+    title: 'Product Catalog Format',
+    subtitle: 'Standard catalog fields used for product barcodes and MRP details.',
     items: [
       {
         id: 'mfg-1',
-        title: 'Zero-Friction Shelf-to-Counter Readiness',
-        description:
-          'When retailers buy your products from distributors, your barcodes and names are already ready in their POS—speeding up checkout and repeat orders.',
+        title: 'Verified Barcodes',
+        description: 'Standard EAN and UPC barcodes ready for counter scanning.',
       },
       {
         id: 'mfg-2',
-        title: '100% Accurate Brand & MRP Data',
-        description:
-          'Prevent manual spelling mistakes, wrong MRPs, and outdated pack sizes by keeping your official product details verified at the source.',
+        title: 'Accurate MRP Details',
+        description: 'Pack sizes, categories, and official MRP metadata.',
       },
       {
         id: 'mfg-3',
-        title: 'Instant Global Catalog Updates',
-        description:
-          'Launch a new SKU or revise an MRP? Share an updated sheet anytime and every connected store receives the update live.',
+        title: 'Pack Size Variations',
+        description: 'Consistent units across grams, kilograms, ml, litres, and pieces.',
       },
       {
         id: 'mfg-4',
-        title: 'Zero Onboarding Effort',
-        description:
-          'No portals, passwords, or ERP integrations required. Send an Excel sheet or ask our catalog team to collect it.',
+        title: 'Synced Store Catalog',
+        description: 'Lightweight delta sync keeps retailer counters fast and up to date.',
       },
     ],
     excelColumns: [
@@ -111,31 +106,30 @@ export const DEFAULT_LANDING_CONFIG: LandingPageConfig = {
       'Mfg Date',
       'Expiry Date',
     ],
-    showInquiryForm: true,
-    inquirySuccessMessage:
-      'Thank you! Our catalog team will contact you to collect your Excel sheet and list your products globally.',
+    showInquiryForm: false,
+    inquirySuccessMessage: 'Thank you for your submission.',
   },
   howItWorks: {
     visible: true,
-    title: 'One Shared Catalog. Thousands of Fast Billing Counters.',
+    title: 'Start Billing Customers in Three Simple Steps.',
     steps: [
       {
         id: 'step-1',
-        title: 'Manufacturers Share Product Sheet',
+        title: 'Sign In & Set Up Your Shop',
         description:
-          'Brands send their official product Excel sheet once—without creating accounts or managing portals.',
+          'Create your retailer account in seconds with your shop name, city, and receipt footer—works cleanly on mobile phones, tablets, and desktops.',
       },
       {
         id: 'step-2',
-        title: 'Global Inventory Syncs Live',
+        title: 'Scan Barcodes or Enter Loose Weights',
         description:
-          'Verified barcodes, names, brands, MRPs, and expiry details stream immediately to every connected retailer workspace.',
+          'Scan pre-loaded packed products with your phone camera or USB scanner, and enter loose items like "Maida 250 g" or custom SKUs with automatic price calculation.',
       },
       {
         id: 'step-3',
-        title: 'Retailers Scan & Bill Immediately',
+        title: 'Print Receipts, Share on WhatsApp & Track Profit',
         description:
-          'Shop owners scan barcodes at the counter, set local prices and stock, print 80mm receipts, and track real P&L.',
+          'Complete bills in Cash, UPI, or Card, print 80mm receipts or share via WhatsApp, auto-deduct stock, and monitor live daily Profit & Loss.',
       },
     ],
   },
@@ -468,3 +462,57 @@ export function formatWhatsappDigits(raw: string): string {
   if (digits.length === 10) return `91${digits}`;
   return digits;
 }
+
+const LEGACY_MANUFACTURER_COPY_RE = /\b(manufacturers?|list your brand|share product excel)\b/i;
+
+/**
+ * Ensures the public retailer home landing page never renders legacy manufacturer-centric
+ * copy left over in an older Firestore `site_config/landing_page` document.
+ */
+export function resolveRetailerLandingCopy(config: LandingPageConfig): LandingPageConfig {
+  const hasLegacyHeroSub = LEGACY_MANUFACTURER_COPY_RE.test(config.hero.subheadline);
+  const hasLegacySecondaryCta = LEGACY_MANUFACTURER_COPY_RE.test(config.hero.secondaryCta);
+  const hasLegacyTagline = LEGACY_MANUFACTURER_COPY_RE.test(config.brand.tagline);
+  const hasLegacyFooter = LEGACY_MANUFACTURER_COPY_RE.test(config.brand.footerText);
+  const hasLegacyHowItWorks = config.howItWorks.steps.some(
+    (s) => LEGACY_MANUFACTURER_COPY_RE.test(s.title) || LEGACY_MANUFACTURER_COPY_RE.test(s.description),
+  );
+  const hasLegacyRetailerItems = config.retailers.items.some((item) =>
+    LEGACY_MANUFACTURER_COPY_RE.test(item.description),
+  );
+
+  return {
+    ...config,
+    brand: {
+      ...config.brand,
+      tagline: hasLegacyTagline ? DEFAULT_LANDING_CONFIG.brand.tagline : config.brand.tagline,
+      footerText: hasLegacyFooter ? DEFAULT_LANDING_CONFIG.brand.footerText : config.brand.footerText,
+    },
+    hero: {
+      ...config.hero,
+      subheadline: hasLegacyHeroSub ? DEFAULT_LANDING_CONFIG.hero.subheadline : config.hero.subheadline,
+      secondaryCta: hasLegacySecondaryCta
+        ? DEFAULT_LANDING_CONFIG.hero.secondaryCta
+        : config.hero.secondaryCta,
+    },
+    retailers: {
+      ...config.retailers,
+      items: hasLegacyRetailerItems
+        ? DEFAULT_LANDING_CONFIG.retailers.items
+        : config.retailers.items,
+    },
+    manufacturers: {
+      ...config.manufacturers,
+      visible: false,
+      showInquiryForm: false,
+    },
+    howItWorks: hasLegacyHowItWorks
+      ? {
+          ...config.howItWorks,
+          title: DEFAULT_LANDING_CONFIG.howItWorks.title,
+          steps: DEFAULT_LANDING_CONFIG.howItWorks.steps,
+        }
+      : config.howItWorks,
+  };
+}
+

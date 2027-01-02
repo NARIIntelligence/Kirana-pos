@@ -259,6 +259,8 @@ export interface RetailerOverride {
   updatedAtMs: number;
 }
 
+export type ProductItemKind = 'standard' | 'loose';
+
 export interface CustomProduct {
   barcode: string;
   name: string;
@@ -271,12 +273,14 @@ export interface CustomProduct {
   expiryDate: string;
   stockQty: number;
   unit: string;
+  itemKind?: ProductItemKind;
   updatedAtMs: number;
 }
 
 export interface MergedProduct {
   barcode: string;
   source: 'global' | 'custom';
+  itemKind?: ProductItemKind;
   name: string;
   brand: string;
   companyName?: string;
@@ -316,6 +320,9 @@ export interface SalesBillItem {
   sellingPrice: number;
   costPrice: number;
   lineTotal: number;
+  unit?: string;
+  isAdHoc?: boolean;
+  itemKind?: ProductItemKind;
 }
 
 export interface SalesBill {
@@ -326,7 +333,86 @@ export interface SalesBill {
   totalCost: number;
   profit: number;
   paymentMode: PaymentMode;
+  customerPhone?: string;
   createdAtMs: number;
+}
+
+export type CatalogApprovalSource = 'retailer_consensus' | 'manufacturer';
+
+export type CatalogApprovalStatus = 'pending' | 'approved' | 'rejected';
+
+export type CatalogApprovalActionType = 'create' | 'update';
+
+export type CatalogApprovalImageAction = 'keep' | 'replace' | 'remove';
+
+export interface CatalogApprovalContributor {
+  retailerUid: string;
+  shopName: string;
+  name: string;
+  brand: string;
+  category: string;
+  mrp: number;
+  unit: string;
+  mfgDate: string;
+  expiryDate: string;
+  updatedAtMs: number;
+}
+
+export interface ProposedGlobalProduct {
+  barcode: string;
+  name: string;
+  brand: string;
+  companyName?: string;
+  category: string;
+  subCategory?: string;
+  mrp: number;
+  basePrice: number;
+  mfgDate: string;
+  expiryDate: string;
+  unit: string;
+  variantLabel?: string;
+  variantGroupId?: string;
+  shelfLife?: string;
+  description?: string;
+  imageUrl?: string;
+  images?: string[];
+  highlights?: string[];
+  attributes?: Record<string, string>;
+  source?: GlobalProductSource;
+}
+
+export interface CatalogApprovalProposal {
+  id: string;
+  sourceType: CatalogApprovalSource;
+  status: CatalogApprovalStatus;
+  actionType: CatalogApprovalActionType;
+  barcode: string;
+  // Retailer consensus metadata
+  contributorCount?: number;
+  contributorsSummary?: CatalogApprovalContributor[];
+  // Manufacturer metadata
+  submittedByUid?: string;
+  submittedByEmail?: string;
+  submittedByCompany?: string;
+  matchedKeyword?: string;
+  imageAction?: CatalogApprovalImageAction;
+  // Payload & diff snapshot
+  proposedProduct: ProposedGlobalProduct;
+  currentGlobal: Partial<ProposedGlobalProduct> | null;
+  // Review metadata
+  reviewedByEmail?: string;
+  reviewedAtMs?: number;
+  rejectionReason?: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface CatalogApprovalCounts {
+  pending: number;
+  approved: number;
+  rejected: number;
+  retailerConsensusPending: number;
+  manufacturerPending: number;
 }
 
 export interface WholesaleBillItem {

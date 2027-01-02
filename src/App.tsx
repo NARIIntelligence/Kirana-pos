@@ -17,9 +17,11 @@ import {
   useAuth,
 } from './hooks/useAuth';
 import { useCatalogSync } from './hooks/useCatalogSync';
+import { LanguageProvider, useLanguage } from './i18n/LanguageContext';
 import { isValidReferralCode, normalizeReferralCode } from './utils/subscription';
 
 function AppShell() {
+  const { t } = useLanguage();
   const authState = useAuth();
   const catalog = useCatalogSync(
     authState.authReady,
@@ -178,7 +180,7 @@ function AppShell() {
   if (!authState.authReady) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-        <div className="text-sm text-slate-600">Loading QuickBill Global...</div>
+        <div className="text-sm text-slate-600">{t('common.loading')}</div>
       </div>
     );
   }
@@ -187,9 +189,10 @@ function AppShell() {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
         <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-6 shadow-sm">
-          <h1 className="text-lg font-semibold text-slate-900">Account setup could not finish</h1>
+          <h1 className="text-lg font-semibold text-slate-900">{t('auth.setupErrorTitle')}</h1>
           <p className="mt-1 text-xs text-slate-500">
-            Signed in as <span className="font-medium text-slate-700">{authState.user.email || 'your account'}</span>
+            {t('auth.signedInAs')}{' '}
+            <span className="font-medium text-slate-700">{authState.user.email || 'your account'}</span>
           </p>
           <div
             role="alert"
@@ -203,14 +206,14 @@ function AppShell() {
               onClick={() => window.location.reload()}
               className="flex-1 h-10 px-4 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors"
             >
-              Retry Sign-In
+              {t('auth.retrySignIn')}
             </button>
             <button
               type="button"
               onClick={() => void handleSetupErrorSignOut()}
               className="h-10 px-4 text-sm font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg transition-colors"
             >
-              Sign Out
+              {t('common.signOut')}
             </button>
           </div>
         </div>
@@ -345,7 +348,9 @@ function AppShell() {
 export default function App() {
   return (
     <ErrorBoundary>
-      <AppShell />
+      <LanguageProvider>
+        <AppShell />
+      </LanguageProvider>
     </ErrorBoundary>
   );
 }

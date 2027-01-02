@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   Camera,
   Eye,
+  FileSpreadsheet,
   Loader2,
   Package,
   Pencil,
@@ -12,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { CameraBarcodeScanner } from '../CameraBarcodeScanner';
+import { GlobalExcelReviewPanel } from './GlobalExcelReviewPanel';
 import { extractBarcodeOcr } from '../../lib/blinkitApi';
 import { parseReadableFirestoreError } from '../../lib/firestoreErrors';
 import { deleteGlobalProduct, upsertGlobalProduct } from '../../lib/firestoreOps';
@@ -84,6 +86,7 @@ export function GlobalInventoryTab({ products, loading, onNotify }: GlobalInvent
   const [searchQuery, setSearchQuery] = useState('');
   const [companyFilter, setCompanyFilter] = useState('all');
   const [showAddForm, setShowAddForm] = useState(false);
+  const [showExcelReview, setShowExcelReview] = useState(false);
   const [addForm, setAddForm] = useState(EMPTY_FORM);
   const [editingProduct, setEditingProduct] = useState<GlobalProduct | null>(null);
   const [editDraft, setEditDraft] = useState(EMPTY_FORM);
@@ -329,13 +332,38 @@ export function GlobalInventoryTab({ products, loading, onNotify }: GlobalInvent
           )}
         </div>
 
-        <div className="flex items-center gap-4">
-          <span className="text-xs text-slate-500 tabular-nums whitespace-nowrap">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <span className="text-xs text-slate-500 tabular-nums whitespace-nowrap mr-1">
             {filtered.length} of {products.length} items
           </span>
           <button
             type="button"
-            onClick={() => setShowAddForm((prev) => !prev)}
+            onClick={() => {
+              setShowExcelReview((prev) => {
+                const next = !prev;
+                if (next) setShowAddForm(false);
+                return next;
+              });
+            }}
+            aria-expanded={showExcelReview}
+            className={`inline-flex items-center gap-1.5 h-10 px-3.5 text-sm font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+              showExcelReview
+                ? 'bg-slate-900 text-white border-slate-900 hover:bg-slate-800'
+                : 'bg-white text-emerald-800 border-emerald-300 hover:bg-emerald-50'
+            }`}
+          >
+            {showExcelReview ? <X className="w-4 h-4" /> : <FileSpreadsheet className="w-4 h-4" />}
+            {showExcelReview ? 'Close Excel Review' : 'Import Excel (Review)'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShowAddForm((prev) => {
+                const next = !prev;
+                if (next) setShowExcelReview(false);
+                return next;
+              });
+            }}
             className="inline-flex items-center gap-1.5 h-10 px-4 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
           >
             {showAddForm ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
@@ -343,6 +371,15 @@ export function GlobalInventoryTab({ products, loading, onNotify }: GlobalInvent
           </button>
         </div>
       </div>
+
+      {/* Collapsible Import from Excel (Review & Push) Section */}
+      {showExcelReview && (
+        <GlobalExcelReviewPanel
+          existingProducts={products}
+          onNotify={onNotify}
+          onClose={() => setShowExcelReview(false)}
+        />
+      )}
 
       {/* Add Form */}
       {showAddForm && (

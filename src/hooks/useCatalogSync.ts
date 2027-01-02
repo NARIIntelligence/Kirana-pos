@@ -29,7 +29,7 @@ import {
   UserRole,
   WholesaleBill,
 } from '../types/models';
-import { computeWholesaleStockDeltas } from '../utils/billing';
+import { computeWholesaleStockDeltas, isLooseProduct, roundQty } from '../utils/billing';
 import { round2 } from '../utils/format';
 import { mergeCatalog } from '../utils/inventory';
 import {
@@ -594,6 +594,10 @@ export function useCatalogSync(
       (snap) => {
         const list: SalesBill[] = snap.docs.map((docSnap) => {
           const d = docSnap.data();
+          const customerPhone =
+            typeof d.customerPhone === 'string' && d.customerPhone.trim()
+              ? d.customerPhone.trim()
+              : undefined;
           return {
             id: docSnap.id,
             billNo: String(d.billNo ?? ''),
@@ -602,6 +606,7 @@ export function useCatalogSync(
             totalCost: Number(d.totalCost ?? 0),
             profit: Number(d.profit ?? 0),
             paymentMode: (d.paymentMode as SalesBill['paymentMode']) || 'Cash',
+            ...(customerPhone ? { customerPhone } : {}),
             createdAtMs: safeTimestampToMillis(d.createdAt),
           };
         });
@@ -741,7 +746,16 @@ export function useCatalogSync(
   const applyOptimisticCustomProduct = useCallback(
     (product: CustomProduct) => {
       if (!uid) return;
-      const next = { ...customRef.current, [product.barcode]: product };
+      const itemKind = isLooseProduct(product)
+        ? ('loose' as const)
+        : product.itemKind === 'standard'
+          ? ('standard' as const)
+          : undefined;
+      const normalized: CustomProduct = {
+        ...product,
+        ...(itemKind ? { itemKind } : {}),
+      };
+      const next = { ...customRef.current, [normalized.barcode]: normalized };
       customRef.current = next;
       setCustomProductsMap(next);
       persistRetailerCache(uid, overridesRef.current, next);
@@ -782,13 +796,14 @@ export function useCatalogSync(
       let cpChanged = false;
 
       for (const line of items) {
+        if (line.isAdHoc) continue;
         const product = mergedMapRef.current.get(line.barcode);
         if (!product) continue;
         const prevStock =
           product.source === 'custom'
             ? (nextCustoms[line.barcode]?.stockQty ?? product.stockQty)
             : (nextOverrides[line.barcode]?.stockQty ?? product.stockQty);
-        const nextStock = round2(Math.max(0, prevStock - line.qty));
+        const nextStock = roundQty(Math.max(0, prevStock - line.qty));
 
         if (product.source === 'custom') {
           const existing = nextCustoms[line.barcode];
