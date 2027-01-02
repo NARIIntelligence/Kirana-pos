@@ -18,6 +18,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
+  CommissionType,
   CustomProduct,
   DailyPnlDoc,
   ExcelCatalogRow,
@@ -91,13 +92,16 @@ import {
   validateResellerCmsConfig,
 } from '../utils/resellerCmsDefaults';
 import {
-  computeCommissionAmount,
+  buildCommissionDocId,
   computeExtendedExpiryMs,
+  computeTieredResellerCommission,
+  DEFAULT_SUBSCRIPTION_CONFIG,
   generateReferralCode,
   isValidReferralCode,
   isValidUpiId,
   isValidUtrNumber,
   normalizeReferralCode,
+  resolveCommissionType,
   validateSubscriptionConfig,
 } from '../utils/subscription';
 import { auth, db } from './firebase';
@@ -184,6 +188,10 @@ export function mapUserProfileData(uid: string, d: Record<string, unknown>): Use
     receiptFooter: d.receiptFooter ? String(d.receiptFooter) : '',
     referredByResellerUid: d.referredByResellerUid ? String(d.referredByResellerUid) : undefined,
     referredByCode: d.referredByCode ? String(d.referredByCode) : undefined,
+    referredAtMs:
+      typeof d.referredAtMs === 'number' && Number.isFinite(d.referredAtMs) && d.referredAtMs > 0
+        ? Math.floor(d.referredAtMs)
+        : undefined,
     subscriptionStatus,
     subscriptionPlan,
     subscriptionStartAtMs: subStartMs > 0 ? subStartMs : undefined,
@@ -278,7 +286,7 @@ async function runWithFreshAuthRetry<T>(uid: string, op: () => Promise<T>): Prom
 async function ensureUserProfileViaServer(
   uid: string,
   body: Record<string, unknown>,
-): Promise<UserProfile | null> {
+): Promise<{ profile: UserProfile; created: boolean; referralWarning?: string } | null> {
   const currentUser = auth.currentUser;
   if (!currentUser || currentUser.uid !== uid) return null;
   try {
@@ -293,14 +301,33 @@ async function ensureUserProfileViaServer(
       body: JSON.stringify(body),
     });
     const rawText = await res.text();
-    let parsed: { profile?: UserProfile; error?: string } | null = null;
+    let parsed: {
+      profile?: UserProfile;
+      created?: boolean;
+      referralWarning?: string;
+      error?: string;
+    } | null = null;
     try {
-      parsed = rawText ? (JSON.parse(rawText) as { profile?: UserProfile; error?: string }) : null;
+      parsed = rawText
+        ? (JSON.parse(rawText) as {
+            profile?: UserProfile;
+            created?: boolean;
+            referralWarning?: string;
+            error?: string;
+          })
+        : null;
     } catch {
       parsed = null;
     }
     if (res.ok && parsed?.profile && parsed.profile.uid === uid) {
-      return parsed.profile;
+      return {
+        profile: parsed.profile,
+        created: Boolean(parsed.created),
+        referralWarning:
+          typeof parsed.referralWarning === 'string' && parsed.referralWarning.trim()
+            ? parsed.referralWarning.trim()
+            : undefined,
+      };
     }
     console.warn(
       'Server profile provisioning fallback returned non-OK:',
@@ -356,8 +383,10 @@ export async function lookupReferralCode(rawCode: string): Promise<ReferralCodeD
 export interface EnsureUserProfileOptions {
   requestedShopName?: string;
   isGoogleVerifiedAdmin?: boolean;
+  referralCode?: string;
   referredByResellerUid?: string;
   referredByCode?: string;
+  onReferralWarning?: (warning: string) => void;
   role?: 'retailer' | 'reseller' | 'manufacturer';
   resellerInput?: ResellerProfileInput;
   manufacturerInput?: ManufacturerSignupInput;
@@ -467,12 +496,12 @@ async function ensureUserProfileInternal(
       const racedExisting = await fetchUserProfileAuthoritative(uid).catch(() => null);
       if (racedExisting) return racedExisting;
       if (isPermissionDeniedFirestoreError(error)) {
-        const serverProfile = await ensureUserProfileViaServer(uid, {
+        const serverRes = await ensureUserProfileViaServer(uid, {
           role: 'manufacturer',
           requestedShopName,
           manufacturerInput: mfg,
         });
-        if (serverProfile) return serverProfile;
+        if (serverRes) return serverRes.profile;
       }
       handleFirestoreError(error, OperationType.CREATE, path, {
         attemptedRole: role,
@@ -593,7 +622,7 @@ async function ensureUserProfileInternal(
       const racedExisting = await fetchUserProfileAuthoritative(uid).catch(() => null);
       if (racedExisting) return racedExisting;
       if (isPermissionDeniedFirestoreError(fallbackError ?? lastError)) {
-        const serverProfile = await ensureUserProfileViaServer(uid, {
+        const serverRes = await ensureUserProfileViaServer(uid, {
           role: 'reseller',
           requestedShopName,
           resellerInput: {
@@ -603,7 +632,7 @@ async function ensureUserProfileInternal(
             upiId,
           },
         });
-        if (serverProfile) return serverProfile;
+        if (serverRes) return serverRes.profile;
       }
       handleFirestoreError(fallbackError ?? lastError, OperationType.CREATE, path, {
         attemptedRole: role,
@@ -613,12 +642,51 @@ async function ensureUserProfileInternal(
     }
   }
 
+  const normalizedReferralInput = normalizeReferralCode(
+    options?.referralCode || options?.referredByCode,
+  );
+
+  // For new retailers signing up (especially via Google Sign-In with a referralCode),
+  // prefer the server-side provisioner so active reseller lookup checks both `referral_codes`
+  // and `users` atomically without blocking onboarding on invalid codes.
+  if (role === 'retailer' && normalizedReferralInput) {
+    const serverRes = await ensureUserProfileViaServer(uid, {
+      role: 'retailer',
+      requestedShopName: options?.requestedShopName || requestedShopName,
+      referralCode: normalizedReferralInput,
+      referredByCode: normalizedReferralInput,
+    });
+    if (serverRes) {
+      if (serverRes.referralWarning) {
+        options?.onReferralWarning?.(serverRes.referralWarning);
+      }
+      return serverRes.profile;
+    }
+  }
+
+  // Client fallback when server endpoint is unavailable (e.g., offline mode):
+  let clientRefUid = options?.referredByResellerUid;
+  let clientRefCode = options?.referredByCode;
+  if (role === 'retailer' && !clientRefUid && normalizedReferralInput && isValidReferralCode(normalizedReferralInput)) {
+    try {
+      const refDoc = await lookupReferralCode(normalizedReferralInput);
+      if (refDoc && refDoc.resellerUid && refDoc.resellerUid !== uid) {
+        clientRefUid = refDoc.resellerUid;
+        clientRefCode = refDoc.code;
+      }
+    } catch {
+      // Non-blocking fallback
+    }
+  }
+
+  const nowMs = Date.now();
   const baseFields = buildNewUserProfileFields({
     email: normalizedEmail,
     role,
     requestedShopName: options?.requestedShopName || requestedShopName,
-    referredByResellerUid: options?.referredByResellerUid,
-    referredByCode: options?.referredByCode,
+    referredByResellerUid: clientRefUid,
+    referredByCode: clientRefCode,
+    referredAtMs: clientRefUid && clientRefCode ? nowMs : undefined,
   });
 
   const payload: Record<string, unknown> = {
@@ -629,7 +697,6 @@ async function ensureUserProfileInternal(
 
   try {
     await runWithFreshAuthRetry(uid, () => setDoc(doc(db, 'users', uid), payload));
-    const now = Date.now();
     return {
       uid,
       email: String(baseFields.email),
@@ -643,29 +710,125 @@ async function ensureUserProfileInternal(
               ? {
                   referredByResellerUid: baseFields.referredByResellerUid,
                   referredByCode: baseFields.referredByCode,
+                  referredAtMs:
+                    typeof baseFields.referredAtMs === 'number' ? baseFields.referredAtMs : nowMs,
                 }
               : {}),
           }
         : {}),
-      createdAtMs: now,
-      updatedAtMs: now,
+      createdAtMs: nowMs,
+      updatedAtMs: nowMs,
     };
   } catch (error) {
     const racedExisting = await fetchUserProfileAuthoritative(uid).catch(() => null);
     if (racedExisting) return racedExisting;
     if (isPermissionDeniedFirestoreError(error)) {
-      const serverProfile = await ensureUserProfileViaServer(uid, {
+      const serverRes = await ensureUserProfileViaServer(uid, {
         role,
         requestedShopName: options?.requestedShopName || requestedShopName,
-        referredByCode: options?.referredByCode,
+        referralCode: normalizedReferralInput || undefined,
+        referredByCode: normalizedReferralInput || undefined,
       });
-      if (serverProfile) return serverProfile;
+      if (serverRes) {
+        if (serverRes.referralWarning) {
+          options?.onReferralWarning?.(serverRes.referralWarning);
+        }
+        return serverRes.profile;
+      }
     }
     handleFirestoreError(error, OperationType.CREATE, path, {
       attemptedRole: role,
       payloadKeys: Object.keys(payload),
       shopNameLen: String(baseFields.shopName ?? '').length,
     });
+  }
+}
+
+export interface LinkedReferralResult {
+  referredByCode: string;
+  referredByResellerUid: string;
+  referredAtMs: number;
+  resellerName?: string;
+}
+
+/**
+ * Post-signup one-time safeguard for new retailers to link a reseller code
+ * strictly while referredByCode is empty and they have 0 approved paid subscriptions.
+ */
+export async function linkRetailerReferralCode(
+  uid: string,
+  rawCode: string,
+): Promise<LinkedReferralResult> {
+  const cleanCode = normalizeReferralCode(rawCode);
+  if (!cleanCode || !isValidReferralCode(cleanCode)) {
+    throw new Error('Enter a valid reseller referral code (e.g., QB-RAHULXYZ).');
+  }
+
+  const currentUser = auth.currentUser;
+  if (!currentUser || currentUser.uid !== uid) {
+    throw new Error('You must be signed in to link a referral code.');
+  }
+
+  // Primary authoritative server route (validates 0 approved payments + active reseller atomically)
+  try {
+    const token = await currentUser.getIdToken(true).catch(() => currentUser.getIdToken());
+    if (token) {
+      const res = await fetch('/api/auth/link-referral', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ referralCode: cleanCode }),
+      });
+      const rawText = await res.text();
+      let parsed: (Partial<LinkedReferralResult> & { error?: string }) | null = null;
+      try {
+        parsed = rawText ? (JSON.parse(rawText) as Partial<LinkedReferralResult> & { error?: string }) : null;
+      } catch {
+        parsed = null;
+      }
+      if (res.ok && parsed?.referredByCode && parsed?.referredByResellerUid) {
+        return {
+          referredByCode: parsed.referredByCode,
+          referredByResellerUid: parsed.referredByResellerUid,
+          referredAtMs: parsed.referredAtMs ?? Date.now(),
+          resellerName: parsed.resellerName,
+        };
+      }
+      // Surface explicit 4xx validation/eligibility errors directly to the user
+      if (res.status >= 400 && res.status < 500) {
+        throw new Error(parsed?.error || 'Could not link this referral code.');
+      }
+    }
+  } catch (err) {
+    if (err instanceof Error && !err.message.toLowerCase().includes('fetch')) {
+      throw err;
+    }
+  }
+
+  // Fallback client Firestore update (guarded by strict Firestore rules)
+  const match = await lookupReferralCode(cleanCode);
+  if (!match || !match.resellerUid || match.resellerUid === uid) {
+    throw new Error('Referral code not found or partner account is inactive.');
+  }
+  const referredAtMs = Date.now();
+  const path = `users/${uid}`;
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      referredByCode: match.code,
+      referredByResellerUid: match.resellerUid,
+      referredAtMs,
+      updatedAt: serverTimestamp(),
+    });
+    return {
+      referredByCode: match.code,
+      referredByResellerUid: match.resellerUid,
+      referredAtMs,
+      resellerName: match.resellerName,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -2221,6 +2384,15 @@ export function mapSubscriptionPaymentDoc(
   const rawStatus = d.status;
   const status =
     rawStatus === 'approved' || rawStatus === 'rejected' ? rawStatus : 'pending';
+  const commissionType: CommissionType | undefined =
+    d.commissionType === 'first_sale' || d.commissionType === 'renewal'
+      ? d.commissionType
+      : undefined;
+  const commissionPercent = Number(d.commissionPercent ?? 0);
+  const commissionPercentApplied =
+    d.commissionPercentApplied !== undefined
+      ? Number(d.commissionPercentApplied)
+      : commissionPercent;
   return {
     id,
     retailerUid: String(d.retailerUid ?? ''),
@@ -2234,7 +2406,9 @@ export function mapSubscriptionPaymentDoc(
     payerUpiId: d.payerUpiId ? String(d.payerUpiId) : undefined,
     referredByResellerUid: d.referredByResellerUid ? String(d.referredByResellerUid) : undefined,
     referredByCode: d.referredByCode ? String(d.referredByCode) : undefined,
-    commissionPercent: Number(d.commissionPercent ?? 0),
+    commissionType,
+    commissionPercent,
+    commissionPercentApplied,
     commissionAmount: Number(d.commissionAmount ?? 0),
     status,
     adminNote: d.adminNote ? String(d.adminNote) : undefined,
@@ -2248,22 +2422,60 @@ export function mapResellerCommissionDoc(
   id: string,
   d: Record<string, unknown>,
 ): ResellerCommission {
+  const commissionType: CommissionType | undefined =
+    d.commissionType === 'first_sale' || d.commissionType === 'renewal'
+      ? d.commissionType
+      : undefined;
+  const commissionPercent = Number(d.commissionPercent ?? 0);
+  const commissionPercentApplied =
+    d.commissionPercentApplied !== undefined
+      ? Number(d.commissionPercentApplied)
+      : commissionPercent;
+  const retailAmountPaid = Number(d.retailAmountPaid ?? d.netSubscriptionAmount ?? 0);
+  const netSubscriptionAmount =
+    d.netSubscriptionAmount !== undefined
+      ? Number(d.netSubscriptionAmount)
+      : retailAmountPaid;
+  const shopName = String(d.shopName ?? d.retailerShopName ?? '');
+  const retailerShopName = String(d.retailerShopName ?? d.shopName ?? '');
+  const paidAtMs =
+    (typeof d.paidAtMs === 'number' && Number.isFinite(d.paidAtMs) && d.paidAtMs > 0
+      ? d.paidAtMs
+      : 0) ||
+    timestampToMs(d.paidAt) ||
+    undefined;
+  const createdAtMs =
+    (typeof d.createdAtMs === 'number' && Number.isFinite(d.createdAtMs) && d.createdAtMs > 0
+      ? d.createdAtMs
+      : 0) || timestampToMs(d.createdAt);
+
   return {
     id,
     resellerUid: String(d.resellerUid ?? ''),
+    resellerCode: d.resellerCode ? String(d.resellerCode) : undefined,
     resellerName: String(d.resellerName ?? ''),
     resellerUpiId: String(d.resellerUpiId ?? ''),
     retailerUid: String(d.retailerUid ?? ''),
-    shopName: String(d.shopName ?? ''),
+    shopName,
+    retailerShopName: retailerShopName || undefined,
     paymentId: String(d.paymentId ?? ''),
     planType: d.planType === 'yearly' ? 'yearly' : 'monthly',
-    retailAmountPaid: Number(d.retailAmountPaid ?? 0),
-    commissionPercent: Number(d.commissionPercent ?? 0),
+    retailAmountPaid,
+    netSubscriptionAmount,
+    commissionType,
+    commissionPercent,
+    commissionPercentApplied,
     commissionAmount: Number(d.commissionAmount ?? 0),
     payoutStatus: d.payoutStatus === 'paid' ? 'paid' : 'pending',
     payoutUtr: d.payoutUtr ? String(d.payoutUtr) : undefined,
-    paidAtMs: timestampToMs(d.paidAt) || undefined,
-    createdAtMs: timestampToMs(d.createdAt),
+    payoutNote: d.payoutNote ? String(d.payoutNote) : undefined,
+    payoutBatchAmount:
+      typeof d.payoutBatchAmount === 'number' && Number.isFinite(d.payoutBatchAmount)
+        ? d.payoutBatchAmount
+        : undefined,
+    paidBy: d.paidBy ? String(d.paidBy) : undefined,
+    paidAtMs,
+    createdAtMs,
   };
 }
 
@@ -2275,6 +2487,8 @@ export async function submitSubscriptionPayment(params: {
   utrNumber: string;
   payerUpiId?: string;
   commissionPercent: number;
+  renewalCommissionPercent?: number;
+  isRenewal?: boolean;
 }): Promise<string> {
   const utr = params.utrNumber.trim().replace(/\s+/g, '');
   if (!isValidUtrNumber(utr)) {
@@ -2287,12 +2501,22 @@ export async function submitSubscriptionPayment(params: {
   }
 
   const hasReseller = Boolean(params.profile.referredByResellerUid);
-  const commissionPercent = hasReseller
-    ? Math.max(0, Math.min(SUBSCRIPTION_LIMITS.MAX_COMMISSION, Math.round(params.commissionPercent)))
-    : 0;
-  const commissionAmount = hasReseller
-    ? computeCommissionAmount(params.amountPaid, commissionPercent)
-    : 0;
+  const isRenewal = Boolean(params.isRenewal);
+  const tiered = hasReseller
+    ? computeTieredResellerCommission({
+        amountPaid: params.amountPaid,
+        isRenewal,
+        firstSaleCommissionPercent: params.commissionPercent,
+        renewalCommissionPercent:
+          params.renewalCommissionPercent ??
+          DEFAULT_SUBSCRIPTION_CONFIG.resellerRenewalCommissionPercent,
+      })
+    : {
+        commissionType: resolveCommissionType(isRenewal),
+        commissionPercentApplied: 0,
+        netSoftwareRevenue: round2(Math.max(0, params.amountPaid)),
+        commissionAmount: 0,
+      };
 
   const paymentRef = doc(collection(db, 'subscription_payments'));
   const path = `subscription_payments/${paymentRef.id}`;
@@ -2305,8 +2529,10 @@ export async function submitSubscriptionPayment(params: {
     amountPaid: round2(Math.max(1, params.amountPaid)),
     upiIdPaidTo: clampText(params.upiIdPaidTo, SUBSCRIPTION_LIMITS.UPI_ID_MAX),
     utrNumber: clampText(utr, SUBSCRIPTION_LIMITS.UTR_MAX),
-    commissionPercent,
-    commissionAmount,
+    commissionType: tiered.commissionType,
+    commissionPercent: tiered.commissionPercentApplied,
+    commissionPercentApplied: tiered.commissionPercentApplied,
+    commissionAmount: tiered.commissionAmount,
     status: 'pending',
     submittedAt: serverTimestamp(),
   };
@@ -2330,12 +2556,23 @@ export async function submitSubscriptionPayment(params: {
 export async function approveSubscriptionPayment(
   payment: SubscriptionPayment,
   adminEmail: string,
-  liveCommissionPercent?: number,
+  liveCommissionConfig?:
+    | number
+    | Pick<SubscriptionConfig, 'resellerCommissionPercent' | 'resellerRenewalCommissionPercent'>,
 ): Promise<void> {
   const path = `subscription_payments/${payment.id}`;
   try {
+    const paymentRef = doc(db, 'subscription_payments', payment.id);
+    const [paymentSnap, retailerSnap] = await Promise.all([
+      getDoc(paymentRef),
+      getDoc(doc(db, 'users', payment.retailerUid)),
+    ]);
+
+    if (paymentSnap.exists() && paymentSnap.data().status === 'approved') {
+      throw new Error('This payment has already been approved.');
+    }
+
     const retailerRef = doc(db, 'users', payment.retailerUid);
-    const retailerSnap = await getDoc(retailerRef);
     const currentData = retailerSnap.exists() ? (retailerSnap.data() as Record<string, unknown>) : {};
     const currentExpiryMs = timestampToMs(currentData.subscriptionExpiresAt);
     const nextExpiryMs = computeExtendedExpiryMs(
@@ -2343,17 +2580,67 @@ export async function approveSubscriptionPayment(
       payment.planType,
     );
 
-    const resellerUid = payment.referredByResellerUid || (currentData.referredByResellerUid ? String(currentData.referredByResellerUid) : '');
-    const commPercent = resellerUid
-      ? Math.max(
-          0,
-          Math.min(
-            SUBSCRIPTION_LIMITS.MAX_COMMISSION,
-            Math.round(liveCommissionPercent ?? payment.commissionPercent),
-          ),
-        )
-      : 0;
-    const commAmount = resellerUid ? computeCommissionAmount(payment.amountPaid, commPercent) : 0;
+    // Authoritatively detect whether this retailer already has at least one prior approved payment
+    const priorPaymentsSnap = await getDocs(
+      query(
+        collection(db, 'subscription_payments'),
+        where('retailerUid', '==', payment.retailerUid),
+      ),
+    );
+    const isRenewal = priorPaymentsSnap.docs.some(
+      (d) => d.id !== payment.id && d.data().status === 'approved',
+    );
+
+    let resellerUid =
+      payment.referredByResellerUid ||
+      (currentData.referredByResellerUid ? String(currentData.referredByResellerUid) : '');
+    let resellerCode = normalizeReferralCode(
+      payment.referredByCode ||
+        (currentData.referredByCode ? String(currentData.referredByCode) : ''),
+    );
+
+    // Fallback: if retailer/payment only carries referredByCode, resolve resellerUid via referral_codes
+    if (!resellerUid && resellerCode && isValidReferralCode(resellerCode)) {
+      const refDoc = await lookupReferralCode(resellerCode);
+      if (refDoc && refDoc.resellerUid && refDoc.resellerUid !== payment.retailerUid) {
+        resellerUid = refDoc.resellerUid;
+      }
+    }
+
+    // Block accidental self-referral commissions
+    if (resellerUid && resellerUid === payment.retailerUid) {
+      resellerUid = '';
+    }
+
+    const firstSaleRate =
+      typeof liveCommissionConfig === 'number'
+        ? liveCommissionConfig
+        : (liveCommissionConfig?.resellerCommissionPercent ??
+          DEFAULT_SUBSCRIPTION_CONFIG.resellerCommissionPercent);
+    const renewalRate =
+      typeof liveCommissionConfig === 'number'
+        ? DEFAULT_SUBSCRIPTION_CONFIG.resellerRenewalCommissionPercent
+        : (liveCommissionConfig?.resellerRenewalCommissionPercent ??
+          DEFAULT_SUBSCRIPTION_CONFIG.resellerRenewalCommissionPercent);
+
+    const tiered = resellerUid
+      ? computeTieredResellerCommission({
+          amountPaid: payment.amountPaid,
+          isRenewal,
+          firstSaleCommissionPercent: firstSaleRate,
+          renewalCommissionPercent: renewalRate,
+        })
+      : {
+          commissionType: resolveCommissionType(isRenewal),
+          commissionPercentApplied: 0,
+          netSoftwareRevenue: round2(Math.max(0, payment.amountPaid)),
+          commissionAmount: 0,
+        };
+
+    const commPercent = tiered.commissionPercentApplied;
+    const commAmount = tiered.commissionAmount;
+    const commType = tiered.commissionType;
+    const netSubscriptionAmount = tiered.netSoftwareRevenue;
 
     let resellerName = 'Reseller Partner';
     let resellerUpiId = '';
@@ -2361,19 +2648,42 @@ export async function approveSubscriptionPayment(
       const resellerSnap = await getDoc(doc(db, 'users', resellerUid));
       if (resellerSnap.exists()) {
         const rd = resellerSnap.data() as Record<string, unknown>;
-        resellerName = clampText(String(rd.fullName || rd.shopName || 'Reseller Partner'), SUBSCRIPTION_LIMITS.FULL_NAME_MAX);
+        resellerName = clampText(
+          String(rd.fullName || rd.shopName || 'Reseller Partner'),
+          SUBSCRIPTION_LIMITS.FULL_NAME_MAX,
+        );
         resellerUpiId = clampText(String(rd.upiId || ''), SUBSCRIPTION_LIMITS.UPI_ID_MAX);
+        if (!resellerCode && typeof rd.referralCode === 'string') {
+          resellerCode = normalizeReferralCode(rd.referralCode);
+        }
       }
     }
 
+    const nowMs = Date.now();
+    const resolvedShopName = clampText(
+      payment.shopName ||
+        (typeof currentData.shopName === 'string' ? currentData.shopName : '') ||
+        'Retail Store',
+      FIELD_LIMITS.SHOP_NAME_MAX,
+    );
+
     const batch = writeBatch(db);
-    batch.update(doc(db, 'subscription_payments', payment.id), {
+    const paymentUpdate: Record<string, unknown> = {
       status: 'approved',
+      commissionType: commType,
       commissionPercent: commPercent,
+      commissionPercentApplied: commPercent,
       commissionAmount: commAmount,
       reviewedAt: serverTimestamp(),
       reviewedBy: clampText(adminEmail, 254),
-    });
+    };
+    if (resellerUid && !payment.referredByResellerUid) {
+      paymentUpdate.referredByResellerUid = clampText(resellerUid, 128);
+    }
+    if (resellerCode && !payment.referredByCode) {
+      paymentUpdate.referredByCode = resellerCode;
+    }
+    batch.update(paymentRef, paymentUpdate);
 
     if (retailerSnap.exists()) {
       batch.update(retailerRef, {
@@ -2386,21 +2696,31 @@ export async function approveSubscriptionPayment(
     }
 
     if (resellerUid && commAmount > 0) {
-      const commRef = doc(collection(db, 'reseller_commissions'));
-      batch.set(commRef, {
+      // Deterministic commission ID per payment guarantees idempotency and prevents duplicates
+      const commRef = doc(db, 'reseller_commissions', buildCommissionDocId(payment.id));
+      const commPayload: Record<string, unknown> = {
         resellerUid,
         resellerName,
         resellerUpiId,
         retailerUid: payment.retailerUid,
-        shopName: clampText(payment.shopName, FIELD_LIMITS.SHOP_NAME_MAX),
+        shopName: resolvedShopName,
+        retailerShopName: resolvedShopName,
         paymentId: payment.id,
         planType: payment.planType,
         retailAmountPaid: round2(payment.amountPaid),
+        netSubscriptionAmount,
+        commissionType: commType,
         commissionPercent: commPercent,
+        commissionPercentApplied: commPercent,
         commissionAmount: commAmount,
         payoutStatus: 'pending',
         createdAt: serverTimestamp(),
-      });
+        createdAtMs: nowMs,
+      };
+      if (resellerCode) {
+        commPayload.resellerCode = resellerCode;
+      }
+      batch.set(commRef, commPayload);
     }
 
     await batch.commit();
@@ -2557,26 +2877,80 @@ export async function adminConvertRetailerToReseller(retailer: UserProfile): Pro
   }
 }
 
+export async function markCommissionsBatchPaid(params: {
+  commissionIds: string[];
+  payoutUtr: string;
+  resellerUpiId: string;
+  paidAmount?: number;
+  payoutNote?: string;
+  adminEmail?: string;
+}): Promise<number> {
+  const uniqueIds = Array.from(
+    new Set(params.commissionIds.map((id) => id.trim()).filter(Boolean)),
+  );
+  if (uniqueIds.length === 0) {
+    throw new Error('Select at least one pending commission entry to mark as paid.');
+  }
+
+  const cleanUtr = params.payoutUtr.trim().replace(/\s+/g, '');
+  if (!isValidUtrNumber(cleanUtr)) {
+    throw new Error('Enter a valid payout UTR / transaction reference (6–40 characters).');
+  }
+
+  const cleanUpi = clampText(params.resellerUpiId, SUBSCRIPTION_LIMITS.UPI_ID_MAX);
+  if (cleanUpi && !isValidUpiId(cleanUpi)) {
+    throw new Error('Enter a valid reseller UPI ID (e.g., partner@upi) or leave it blank.');
+  }
+
+  const cleanNote = clampText(params.payoutNote, SUBSCRIPTION_LIMITS.ADMIN_NOTE_MAX);
+  const cleanAdmin = clampText(params.adminEmail, 254);
+  const safeBatchAmount =
+    params.paidAmount !== undefined && Number.isFinite(params.paidAmount) && params.paidAmount >= 0
+      ? round2(params.paidAmount)
+      : undefined;
+  const nowMs = Date.now();
+  const path = `reseller_commissions/${uniqueIds[0]}`;
+
+  try {
+    // Commit in chunks of 400 to stay comfortably under Firestore's 500-op batch limit
+    for (let i = 0; i < uniqueIds.length; i += 400) {
+      const chunk = uniqueIds.slice(i, i + 400);
+      const batch = writeBatch(db);
+      for (const commissionId of chunk) {
+        const updatePayload: Record<string, unknown> = {
+          payoutStatus: 'paid',
+          payoutUtr: clampText(cleanUtr, SUBSCRIPTION_LIMITS.UTR_MAX),
+          resellerUpiId: cleanUpi,
+          paidAt: serverTimestamp(),
+          paidAtMs: nowMs,
+        };
+        if (cleanNote) updatePayload.payoutNote = cleanNote;
+        if (safeBatchAmount !== undefined) updatePayload.payoutBatchAmount = safeBatchAmount;
+        if (cleanAdmin) updatePayload.paidBy = cleanAdmin;
+        batch.update(doc(db, 'reseller_commissions', commissionId), updatePayload);
+      }
+      await batch.commit();
+    }
+    return uniqueIds.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function markCommissionPaid(
   commissionId: string,
   payoutUtr: string,
   resellerUpiId: string,
+  options?: { payoutNote?: string; paidAmount?: number; adminEmail?: string },
 ): Promise<void> {
-  const cleanUtr = payoutUtr.trim().replace(/\s+/g, '');
-  if (!isValidUtrNumber(cleanUtr)) {
-    throw new Error('Enter a valid payout UTR / transaction reference (6–40 characters).');
-  }
-  const path = `reseller_commissions/${commissionId}`;
-  try {
-    await updateDoc(doc(db, 'reseller_commissions', commissionId), {
-      payoutStatus: 'paid',
-      payoutUtr: clampText(cleanUtr, SUBSCRIPTION_LIMITS.UTR_MAX),
-      resellerUpiId: clampText(resellerUpiId, SUBSCRIPTION_LIMITS.UPI_ID_MAX),
-      paidAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+  await markCommissionsBatchPaid({
+    commissionIds: [commissionId],
+    payoutUtr,
+    resellerUpiId,
+    payoutNote: options?.payoutNote,
+    paidAmount: options?.paidAmount,
+    adminEmail: options?.adminEmail,
+  });
 }
 
 // ---------------------------------------------------------------------------

@@ -184,6 +184,7 @@ export function useCatalogSync(
   authReady: boolean,
   uid: string | null,
   role: UserRole | null,
+  authVerified = true,
 ): CatalogSyncState {
   const [globalProducts, setGlobalProducts] = useState<GlobalProduct[]>([]);
   const [overridesMap, setOverridesMap] = useState<Record<string, RetailerOverride>>({});
@@ -251,6 +252,10 @@ export function useCatalogSync(
     }
 
     if (role === 'super_admin') {
+      if (!authVerified) {
+        setLoadingGlobal(true);
+        return;
+      }
       setLoadingGlobal(true);
       const q = query(collection(db, 'global_products'), limit(2000));
       const unsubscribe = onSnapshot(
@@ -398,7 +403,10 @@ export function useCatalogSync(
         setLoadingGlobal(true);
       }
 
-      // Step B: Subscribe ONLY to 1-doc site_config/catalog_meta
+      // Step B: Wait until Firebase Auth confirms session before subscribing to 1-doc catalog_meta
+      if (!authVerified) {
+        return;
+      }
       unsubMeta = onSnapshot(
         doc(db, 'site_config', 'catalog_meta'),
         (metaSnap) => {
@@ -425,13 +433,13 @@ export function useCatalogSync(
       cancelled = true;
       if (unsubMeta) unsubMeta();
     };
-  }, [authReady, uid, role]);
+  }, [authReady, authVerified, uid, role]);
 
   // ---------------------------------------------------------------------------
   // 2. Super Admin Manufacturer Inquiries (real-time, super_admin only)
   // ---------------------------------------------------------------------------
   useEffect(() => {
-    if (!authReady || !uid || role !== 'super_admin') {
+    if (!authReady || !authVerified || !uid || role !== 'super_admin') {
       setManufacturerInquiries([]);
       setLoadingInquiries(false);
       return;
@@ -474,7 +482,7 @@ export function useCatalogSync(
     );
 
     return () => unsubscribe();
-  }, [authReady, uid, role]);
+  }, [authReady, authVerified, uid, role]);
 
   // ---------------------------------------------------------------------------
   // 3. Retailer Data Sync:
@@ -537,6 +545,11 @@ export function useCatalogSync(
           setLoadingRetailer(false);
         }
 
+        // Wait until Firebase Auth confirms session before querying Firestore deltas
+        if (!authVerified) {
+          return;
+        }
+
         // Delta fetch from Firestore (only docs modified since lastSyncMs, or full 1-time fetch on cold cache)
         const [ovDelta, cpDelta] = await Promise.all([
           fetchRetailerOverridesDelta(uid, ovSinceMs),
@@ -580,48 +593,51 @@ export function useCatalogSync(
       }
     })();
 
-    // 3B. Live listener on sales_bills scoped strictly to Today
-    const startOfToday = new Date();
-    startOfToday.setHours(0, 0, 0, 0);
-    const todayBillsQuery = query(
-      collection(db, 'retailers', uid, 'sales_bills'),
-      where('createdAt', '>=', Timestamp.fromDate(startOfToday)),
-      orderBy('createdAt', 'desc'),
-      limit(500),
-    );
-    const unsubSales = onSnapshot(
-      todayBillsQuery,
-      (snap) => {
-        const list: SalesBill[] = snap.docs.map((docSnap) => {
-          const d = docSnap.data();
-          const customerPhone =
-            typeof d.customerPhone === 'string' && d.customerPhone.trim()
-              ? d.customerPhone.trim()
-              : undefined;
-          return {
-            id: docSnap.id,
-            billNo: String(d.billNo ?? ''),
-            items: Array.isArray(d.items) ? (d.items as SalesBill['items']) : [],
-            grandTotal: Number(d.grandTotal ?? 0),
-            totalCost: Number(d.totalCost ?? 0),
-            profit: Number(d.profit ?? 0),
-            paymentMode: (d.paymentMode as SalesBill['paymentMode']) || 'Cash',
-            ...(customerPhone ? { customerPhone } : {}),
-            createdAtMs: safeTimestampToMillis(d.createdAt),
-          };
-        });
-        setSalesBills(list);
-      },
-      (err) => {
-        setSyncError(err.message);
-      },
-    );
+    // 3B. Live listener on sales_bills scoped strictly to Today (only once Firebase Auth verifies)
+    let unsubSales: (() => void) | null = null;
+    if (authVerified) {
+      const startOfToday = new Date();
+      startOfToday.setHours(0, 0, 0, 0);
+      const todayBillsQuery = query(
+        collection(db, 'retailers', uid, 'sales_bills'),
+        where('createdAt', '>=', Timestamp.fromDate(startOfToday)),
+        orderBy('createdAt', 'desc'),
+        limit(500),
+      );
+      unsubSales = onSnapshot(
+        todayBillsQuery,
+        (snap) => {
+          const list: SalesBill[] = snap.docs.map((docSnap) => {
+            const d = docSnap.data();
+            const customerPhone =
+              typeof d.customerPhone === 'string' && d.customerPhone.trim()
+                ? d.customerPhone.trim()
+                : undefined;
+            return {
+              id: docSnap.id,
+              billNo: String(d.billNo ?? ''),
+              items: Array.isArray(d.items) ? (d.items as SalesBill['items']) : [],
+              grandTotal: Number(d.grandTotal ?? 0),
+              totalCost: Number(d.totalCost ?? 0),
+              profit: Number(d.profit ?? 0),
+              paymentMode: (d.paymentMode as SalesBill['paymentMode']) || 'Cash',
+              ...(customerPhone ? { customerPhone } : {}),
+              createdAtMs: safeTimestampToMillis(d.createdAt),
+            };
+          });
+          setSalesBills(list);
+        },
+        (err) => {
+          setSyncError(err.message);
+        },
+      );
+    }
 
     return () => {
       cancelled = true;
-      unsubSales();
+      if (unsubSales) unsubSales();
     };
-  }, [authReady, uid, role, persistRetailerCache]);
+  }, [authReady, authVerified, uid, role, persistRetailerCache]);
 
   // ---------------------------------------------------------------------------
   // 4. Durable Telemetry Flush Scheduler (15-min timer, tab hide, pagehide, startup)
@@ -641,7 +657,7 @@ export function useCatalogSync(
   }, [uid, role]);
 
   useEffect(() => {
-    if (!authReady || !uid || role !== 'retailer') {
+    if (!authReady || !authVerified || !uid || role !== 'retailer') {
       setPendingSyncOps(0);
       setPendingSyncSkus(0);
       setIsSyncingTelemetry(false);
@@ -697,7 +713,7 @@ export function useCatalogSync(
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('pagehide', onPageHide);
     };
-  }, [authReady, uid, role, syncNow]);
+  }, [authReady, authVerified, uid, role, syncNow]);
 
   // ---------------------------------------------------------------------------
   // 5. Lazy Wholesale Bills Loader (called ONLY on Wholesale / P&L tabs)

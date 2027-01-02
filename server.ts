@@ -116,6 +116,39 @@ function startServer() {
     }
   });
 
+  // One-time post-signup safeguard for new retailers (e.g., Google Sign-In) to link a reseller code
+  // strictly while referredByCode is empty and approved paid subscription count is 0.
+  app.post('/api/auth/link-referral', async (req: Request, res: Response) => {
+    let decoded;
+    try {
+      const { verifyBearerIdToken } = await getAuthGuard();
+      decoded = await verifyBearerIdToken(req);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Authentication failed.';
+      res.status(401).json({ error: `Unauthorized: ${message}` });
+      return;
+    }
+
+    try {
+      const { linkRetailerReferralServer, ProfileProvisionHttpError } =
+        await getProfileProvisionService();
+      try {
+        const result = await linkRetailerReferralServer(decoded, req.body ?? {});
+        res.status(200).json(result);
+      } catch (err) {
+        if (err instanceof ProfileProvisionHttpError) {
+          res.status(err.status).json({ error: err.message });
+          return;
+        }
+        const message = err instanceof Error ? err.message : 'Unable to link referral code.';
+        res.status(500).json({ error: message });
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to load referral service.';
+      res.status(500).json({ error: message });
+    }
+  });
+
   // Versioned cached global catalog bundle for retailers (zero Firestore reads per cache hit)
   app.get('/api/catalog/global-bundle', requireSignedInLazy, async (req: Request, res: Response) => {
     try {

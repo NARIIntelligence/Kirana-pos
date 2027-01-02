@@ -58,11 +58,26 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,wasm}'],
-          maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globIgnores: ['**/*.wasm'],
+          maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [/^\/api\//],
           runtimeCaching: [
+            {
+              urlPattern: /\.wasm(\?.*)?$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'wasm-scanner-ocr-cache',
+                expiration: {
+                  maxEntries: 8,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',
@@ -118,6 +133,42 @@ export default defineConfig(() => {
         },
       },
     ],
+    build: {
+      rollupOptions: {
+        output: {
+          codeSplitting: {
+            includeDependenciesRecursively: false,
+            groups: [
+              {
+                name: 'vendor-react',
+                priority: 50,
+                test: /node_modules\/(react|react-dom|scheduler)\//,
+              },
+              {
+                name: 'vendor-firebase',
+                priority: 40,
+                test: /node_modules\/(firebase|@firebase)\//,
+              },
+              {
+                name: 'vendor-icons',
+                priority: 30,
+                test: /node_modules\/lucide-react\//,
+              },
+              {
+                name: 'vendor-charts',
+                priority: 20,
+                test: /node_modules\/(recharts|d3-[^/]+|victory-vendor|recharts-scale|decimal\.js-light|react-redux|@reduxjs|redux|immer|es-toolkit)\//,
+              },
+              {
+                name: 'vendor-xlsx',
+                priority: 20,
+                test: /node_modules\/(xlsx|cfb|codepage|crc-32|adler-32|ssf|wmf|word|frac)\//,
+              },
+            ],
+          },
+        },
+      },
+    },
     // Pre-bundle pre-installed React hook libraries at boot so lazy discovery
     // with HMR disabled cannot split React across mismatched .vite/deps hashes.
     optimizeDeps: {

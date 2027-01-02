@@ -9,7 +9,7 @@ import {
   stripSubscriptionConfigForCompare,
 } from '../utils/subscription';
 
-const STORAGE_KEY = 'quickbill_subscription_cfg';
+const STORAGE_KEY = 'quickbill_subscription_cfg_v4';
 
 interface CachedEntry {
   config: Omit<SubscriptionConfig, 'updatedAt' | 'updatedBy'>;

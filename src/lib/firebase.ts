@@ -32,6 +32,8 @@ export const db = createFirestoreInstance();
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 
+// Note: Do not call testConnection() eagerly on module load — firing a forced
+// getDocFromServer() round-trip on every cold boot slows down initial startup.
 export async function testConnection(): Promise<void> {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
@@ -41,5 +43,3 @@ export async function testConnection(): Promise<void> {
     }
   }
 }
-
-void testConnection();

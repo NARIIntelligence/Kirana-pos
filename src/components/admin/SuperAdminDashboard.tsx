@@ -1,18 +1,36 @@
 import { collection, onSnapshot, query, where } from 'firebase/firestore';
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { LogOut } from 'lucide-react';
 import { auth, db } from '../../lib/firebase';
 import { mapUserProfileData } from '../../lib/firestoreOps';
 import { GlobalProduct, ManufacturerInquiry, UserProfile } from '../../types/models';
+import { TabSkeleton } from '../PageSkeleton';
 import { PWAInstallButton } from '../PWAInstallButton';
-import { BrandRequestsTab } from './BrandRequestsTab';
-import { BlinkitImportTab } from './BlinkitImportTab';
-import { CatalogApprovalsTab } from './CatalogApprovalsTab';
-import { ExcelImportTab } from './ExcelImportTab';
-import { GlobalInventoryTab } from './GlobalInventoryTab';
-import { LandingCmsTab } from './LandingCmsTab';
-import { ManufacturersTab } from './ManufacturersTab';
-import { SubscriptionsResellersTab } from './SubscriptionsResellersTab';
+
+const BrandRequestsTab = lazy(() =>
+  import('./BrandRequestsTab').then((m) => ({ default: m.BrandRequestsTab })),
+);
+const BlinkitImportTab = lazy(() =>
+  import('./BlinkitImportTab').then((m) => ({ default: m.BlinkitImportTab })),
+);
+const CatalogApprovalsTab = lazy(() =>
+  import('./CatalogApprovalsTab').then((m) => ({ default: m.CatalogApprovalsTab })),
+);
+const ExcelImportTab = lazy(() =>
+  import('./ExcelImportTab').then((m) => ({ default: m.ExcelImportTab })),
+);
+const GlobalInventoryTab = lazy(() =>
+  import('./GlobalInventoryTab').then((m) => ({ default: m.GlobalInventoryTab })),
+);
+const LandingCmsTab = lazy(() =>
+  import('./LandingCmsTab').then((m) => ({ default: m.LandingCmsTab })),
+);
+const ManufacturersTab = lazy(() =>
+  import('./ManufacturersTab').then((m) => ({ default: m.ManufacturersTab })),
+);
+const SubscriptionsResellersTab = lazy(() =>
+  import('./SubscriptionsResellersTab').then((m) => ({ default: m.SubscriptionsResellersTab })),
+);
 
 type AdminTab =
   | 'inventory'
@@ -26,6 +44,7 @@ type AdminTab =
 
 interface SuperAdminDashboardProps {
   profile: UserProfile;
+  authVerified?: boolean;
   globalProducts: GlobalProduct[];
   inquiries: ManufacturerInquiry[];
   loading: boolean;
@@ -36,6 +55,7 @@ interface SuperAdminDashboardProps {
 
 export function SuperAdminDashboard({
   profile,
+  authVerified = true,
   globalProducts,
   inquiries,
   loading,
@@ -70,10 +90,12 @@ export function SuperAdminDashboard({
   }, []);
 
   useEffect(() => {
+    if (!authVerified) return;
     void loadPendingApprovalsCount();
-  }, [loadPendingApprovalsCount]);
+  }, [authVerified, loadPendingApprovalsCount]);
 
   useEffect(() => {
+    if (!authVerified) return;
     setLoadingManufacturers(true);
     const q = query(collection(db, 'users'), where('role', '==', 'manufacturer'));
     const unsub = onSnapshot(
@@ -95,7 +117,7 @@ export function SuperAdminDashboard({
       },
     );
     return unsub;
-  }, []);
+  }, [authVerified]);
 
   const newRequestsCount = inquiries.filter((i) => i.status === 'new').length;
   const pendingMfgCount = manufacturers.filter(
@@ -222,53 +244,55 @@ export function SuperAdminDashboard({
           <span className="text-xs text-slate-500">Super Admin · {profile.email}</span>
         </div>
 
-        {activeTab === 'inventory' && (
-          <GlobalInventoryTab products={globalProducts} loading={loading} onNotify={onNotify} />
-        )}
+        <Suspense fallback={<TabSkeleton />}>
+          {activeTab === 'inventory' && (
+            <GlobalInventoryTab products={globalProducts} loading={loading} onNotify={onNotify} />
+          )}
 
-        {activeTab === 'approvals' && (
-          <CatalogApprovalsTab
-            onNotify={onNotify}
-            onPendingCountChange={setPendingApprovalsCount}
-          />
-        )}
+          {activeTab === 'approvals' && (
+            <CatalogApprovalsTab
+              onNotify={onNotify}
+              onPendingCountChange={setPendingApprovalsCount}
+            />
+          )}
 
-        {activeTab === 'import' && <ExcelImportTab onNotify={onNotify} />}
+          {activeTab === 'import' && <ExcelImportTab onNotify={onNotify} />}
 
-        {activeTab === 'blinkit' && (
-          <BlinkitImportTab globalProducts={globalProducts} onNotify={onNotify} />
-        )}
+          {activeTab === 'blinkit' && (
+            <BlinkitImportTab globalProducts={globalProducts} onNotify={onNotify} />
+          )}
 
-        {activeTab === 'manufacturers' && (
-          <ManufacturersTab
-            key={manufacturerSearchPreset}
-            manufacturers={manufacturers}
-            globalProducts={globalProducts}
-            loading={loadingManufacturers}
-            initialSearch={manufacturerSearchPreset}
-            onNotify={onNotify}
-          />
-        )}
+          {activeTab === 'manufacturers' && (
+            <ManufacturersTab
+              key={manufacturerSearchPreset}
+              manufacturers={manufacturers}
+              globalProducts={globalProducts}
+              loading={loadingManufacturers}
+              initialSearch={manufacturerSearchPreset}
+              onNotify={onNotify}
+            />
+          )}
 
-        {activeTab === 'requests' && (
-          <BrandRequestsTab
-            inquiries={inquiries}
-            loading={loadingInquiries}
-            onJumpToManufacturers={(search) => {
-              setManufacturerSearchPreset(search);
-              setActiveTab('manufacturers');
-            }}
-            onNotify={onNotify}
-          />
-        )}
+          {activeTab === 'requests' && (
+            <BrandRequestsTab
+              inquiries={inquiries}
+              loading={loadingInquiries}
+              onJumpToManufacturers={(search) => {
+                setManufacturerSearchPreset(search);
+                setActiveTab('manufacturers');
+              }}
+              onNotify={onNotify}
+            />
+          )}
 
-        {activeTab === 'subscriptions' && (
-          <SubscriptionsResellersTab adminEmail={profile.email} onNotify={onNotify} />
-        )}
+          {activeTab === 'subscriptions' && (
+            <SubscriptionsResellersTab adminEmail={profile.email} onNotify={onNotify} />
+          )}
 
-        {activeTab === 'cms' && (
-          <LandingCmsTab adminEmail={profile.email} onNotify={onNotify} />
-        )}
+          {activeTab === 'cms' && (
+            <LandingCmsTab adminEmail={profile.email} onNotify={onNotify} />
+          )}
+        </Suspense>
       </main>
     </div>
   );

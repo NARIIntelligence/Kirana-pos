@@ -149,6 +149,7 @@ test('buildNewUserProfileFields produces Firestore-rules-compliant payloads for 
     requestedShopName: '    ',
     referredByResellerUid: 'reseller_123',
     referredByCode: ' qb-test99 ',
+    referredAtMs: 1770000000123,
   });
   assert.equal(retailer.email, 'salmonbhaibhaibhai62@gmail.com');
   assert.equal(retailer.role, 'retailer');
@@ -156,6 +157,7 @@ test('buildNewUserProfileFields produces Firestore-rules-compliant payloads for 
   assert.equal(retailer.subscriptionStatus, 'inactive');
   assert.equal(retailer.referredByResellerUid, 'reseller_123');
   assert.equal(retailer.referredByCode, 'QB-TEST99');
+  assert.equal(retailer.referredAtMs, 1770000000123);
   assert.equal('manufacturerStatus' in retailer, false);
   assert.equal('resellerStatus' in retailer, false);
 

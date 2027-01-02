@@ -130,12 +130,14 @@ service cloud.firestore {
           'subscriptionStatus',
           'referredByResellerUid',
           'referredByCode',
+          'referredAtMs',
           'createdAt',
           'updatedAt'
         ])
         && (!('subscriptionStatus' in data) || data.subscriptionStatus == 'inactive')
-        && (!('referredByResellerUid' in data) || (data.referredByResellerUid is string && data.referredByResellerUid.size() <= 128))
-        && (!('referredByCode' in data) || (data.referredByCode is string && data.referredByCode.size() <= 24));
+        && (!('referredByResellerUid' in data) || (data.referredByResellerUid is string && data.referredByResellerUid.size() <= 128 && data.referredByResellerUid != request.auth.uid))
+        && (!('referredByCode' in data) || (data.referredByCode is string && data.referredByCode.size() <= 24))
+        && (!('referredAtMs' in data) || ((data.referredAtMs is int || data.referredAtMs is float) && data.referredAtMs >= 0));
     }
 
     function isValidUserCreateReseller(data) {
@@ -209,6 +211,7 @@ service cloud.firestore {
         'receiptFooter',
         'referredByResellerUid',
         'referredByCode',
+        'referredAtMs',
         'createdAt',
         'updatedAt'
       ]).hasOnly([
@@ -251,6 +254,7 @@ service cloud.firestore {
         && (!('receiptFooter' in data) || (data.receiptFooter is string && data.receiptFooter.size() <= 160))
         && (!('referredByResellerUid' in data) || (data.referredByResellerUid is string && data.referredByResellerUid.size() <= 128))
         && (!('referredByCode' in data) || (data.referredByCode is string && data.referredByCode.size() <= 24))
+        && (!('referredAtMs' in data) || ((data.referredAtMs is int || data.referredAtMs is float) && data.referredAtMs >= 0))
         && (!('subscriptionStatus' in data) || (data.subscriptionStatus is string && data.subscriptionStatus in ['inactive', 'pending_verification', 'active', 'expired']))
         && (!('subscriptionPlan' in data) || (data.subscriptionPlan is string && data.subscriptionPlan in ['monthly', 'yearly']))
         && (!('subscriptionStartAt' in data) || data.subscriptionStartAt is timestamp)
@@ -551,6 +555,7 @@ service cloud.firestore {
           'monthlyPrice',
           'yearlyDiscountPercent',
           'resellerCommissionPercent',
+          'resellerRenewalCommissionPercent',
           'companyUpiId',
           'companyUpiName',
           'enforcePaywall',
@@ -563,6 +568,7 @@ service cloud.firestore {
         && (data.monthlyPrice is int || data.monthlyPrice is float) && data.monthlyPrice >= 1 && data.monthlyPrice <= 100000
         && (data.yearlyDiscountPercent is int || data.yearlyDiscountPercent is float) && data.yearlyDiscountPercent >= 0 && data.yearlyDiscountPercent <= 90
         && (data.resellerCommissionPercent is int || data.resellerCommissionPercent is float) && data.resellerCommissionPercent >= 0 && data.resellerCommissionPercent <= 80
+        && (!('resellerRenewalCommissionPercent' in data) || ((data.resellerRenewalCommissionPercent is int || data.resellerRenewalCommissionPercent is float) && data.resellerRenewalCommissionPercent >= 0 && data.resellerRenewalCommissionPercent <= 80))
         && data.companyUpiId is string && data.companyUpiId.size() <= 100
         && data.companyUpiName is string && data.companyUpiName.size() >= 1 && data.companyUpiName.size() <= 80
         && data.enforcePaywall is bool
@@ -709,7 +715,9 @@ service cloud.firestore {
           'payerUpiId',
           'referredByResellerUid',
           'referredByCode',
+          'commissionType',
           'commissionPercent',
+          'commissionPercentApplied',
           'commissionAmount',
           'status',
           'adminNote',
@@ -728,7 +736,9 @@ service cloud.firestore {
         && (!('payerUpiId' in data) || (data.payerUpiId is string && data.payerUpiId.size() <= 100))
         && (!('referredByResellerUid' in data) || (data.referredByResellerUid is string && data.referredByResellerUid.size() <= 128))
         && (!('referredByCode' in data) || (data.referredByCode is string && data.referredByCode.size() <= 24))
+        && (!('commissionType' in data) || (data.commissionType is string && data.commissionType in ['first_sale', 'renewal']))
         && (data.commissionPercent is int || data.commissionPercent is float) && data.commissionPercent >= 0 && data.commissionPercent <= 80
+        && (!('commissionPercentApplied' in data) || ((data.commissionPercentApplied is int || data.commissionPercentApplied is float) && data.commissionPercentApplied >= 0 && data.commissionPercentApplied <= 80))
         && (data.commissionAmount is int || data.commissionAmount is float) && data.commissionAmount >= 0 && data.commissionAmount <= 1000000
         && data.status is string && data.status in ['pending', 'approved', 'rejected']
         && (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 300))
@@ -754,34 +764,54 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'resellerUid',
+          'resellerCode',
           'resellerName',
           'resellerUpiId',
           'retailerUid',
           'shopName',
+          'retailerShopName',
           'paymentId',
           'planType',
           'retailAmountPaid',
+          'netSubscriptionAmount',
+          'commissionType',
           'commissionPercent',
+          'commissionPercentApplied',
           'commissionAmount',
           'payoutStatus',
           'payoutUtr',
+          'payoutNote',
+          'payoutBatchAmount',
+          'paidBy',
           'paidAt',
-          'createdAt'
+          'paidAtMs',
+          'createdAt',
+          'createdAtMs'
         ])
         && data.resellerUid is string && data.resellerUid.size() >= 1 && data.resellerUid.size() <= 128
+        && (!('resellerCode' in data) || (data.resellerCode is string && data.resellerCode.size() <= 24))
         && data.resellerName is string && data.resellerName.size() <= 120
         && data.resellerUpiId is string && data.resellerUpiId.size() <= 100
         && data.retailerUid is string && data.retailerUid.size() >= 1 && data.retailerUid.size() <= 128
         && data.shopName is string && data.shopName.size() <= 120
+        && (!('retailerShopName' in data) || (data.retailerShopName is string && data.retailerShopName.size() <= 120))
         && data.paymentId is string && data.paymentId.size() >= 1 && data.paymentId.size() <= 128
         && data.planType is string && data.planType in ['monthly', 'yearly']
         && (data.retailAmountPaid is int || data.retailAmountPaid is float) && data.retailAmountPaid > 0
+        && (!('netSubscriptionAmount' in data) || ((data.netSubscriptionAmount is int || data.netSubscriptionAmount is float) && data.netSubscriptionAmount >= 0))
+        && (!('commissionType' in data) || (data.commissionType is string && data.commissionType in ['first_sale', 'renewal']))
         && (data.commissionPercent is int || data.commissionPercent is float) && data.commissionPercent >= 0 && data.commissionPercent <= 80
+        && (!('commissionPercentApplied' in data) || ((data.commissionPercentApplied is int || data.commissionPercentApplied is float) && data.commissionPercentApplied >= 0 && data.commissionPercentApplied <= 80))
         && (data.commissionAmount is int || data.commissionAmount is float) && data.commissionAmount >= 0
         && data.payoutStatus is string && data.payoutStatus in ['pending', 'paid']
         && (!('payoutUtr' in data) || (data.payoutUtr is string && data.payoutUtr.size() <= 40))
+        && (!('payoutNote' in data) || (data.payoutNote is string && data.payoutNote.size() <= 300))
+        && (!('payoutBatchAmount' in data) || ((data.payoutBatchAmount is int || data.payoutBatchAmount is float) && data.payoutBatchAmount >= 0))
+        && (!('paidBy' in data) || (data.paidBy is string && data.paidBy.size() <= 254))
         && (!('paidAt' in data) || data.paidAt is timestamp)
-        && data.createdAt is timestamp;
+        && (!('paidAtMs' in data) || ((data.paidAtMs is int || data.paidAtMs is float) && data.paidAtMs >= 0))
+        && data.createdAt is timestamp
+        && (!('createdAtMs' in data) || ((data.createdAtMs is int || data.createdAtMs is float) && data.createdAtMs >= 0));
     }
 
     // 1. User profiles (PII isolated to owner, super_admin, or referring reseller for their own referred shops)
@@ -833,6 +863,27 @@ service cloud.firestore {
             && (!('resellerStatus' in incoming()) || incoming().resellerStatus == 'active')
             && incoming().diff(existing()).affectedKeys().hasOnly(['referralCode', 'resellerStatus', 'updatedAt'])
           )
+          || (
+            isOwner(uid)
+            && existing().role == 'retailer'
+            && incoming().role == 'retailer'
+            && (!('referredByCode' in existing()) || existing().referredByCode == '')
+            && (!('referredByResellerUid' in existing()) || existing().referredByResellerUid == '')
+            && (!('subscriptionStatus' in existing()) || existing().subscriptionStatus != 'active')
+            && 'referredByCode' in incoming()
+            && 'referredByResellerUid' in incoming()
+            && incoming().referredByCode is string
+            && incoming().referredByCode.size() >= 4
+            && incoming().referredByCode.size() <= 24
+            && incoming().referredByResellerUid is string
+            && incoming().referredByResellerUid.size() >= 1
+            && incoming().referredByResellerUid.size() <= 128
+            && incoming().referredByResellerUid != uid
+            && exists(/databases/$(database)/documents/referral_codes/$(incoming().referredByCode))
+            && get(/databases/$(database)/documents/referral_codes/$(incoming().referredByCode)).data.active == true
+            && get(/databases/$(database)/documents/referral_codes/$(incoming().referredByCode)).data.resellerUid == incoming().referredByResellerUid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['referredByCode', 'referredByResellerUid', 'referredAtMs', 'updatedAt'])
+          )
           || (isSuperAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
             'shopName',
             'ownerName',
@@ -849,6 +900,7 @@ service cloud.firestore {
             'role',
             'referredByResellerUid',
             'referredByCode',
+            'referredAtMs',
             'subscriptionStatus',
             'subscriptionPlan',
             'subscriptionStartAt',
@@ -965,7 +1017,7 @@ service cloud.firestore {
             (docId == 'landing_page' && isValidLandingPageConfig(incoming()) && incoming().diff(existing()).affectedKeys().hasOnly(['brand', 'announcement', 'hero', 'retailers', 'manufacturers', 'howItWorks', 'updatedAt', 'updatedBy']))
             || (docId == 'reseller_cms' && isValidResellerCmsConfig(incoming()) && incoming().diff(existing()).affectedKeys().hasOnly(['hero', 'calculator', 'benefits', 'howItWorks', 'training', 'faqs', 'ctaBanner', 'updatedAt', 'updatedBy']))
             || (docId == 'manufacturer_cms' && isValidManufacturerCmsConfig(incoming()) && incoming().diff(existing()).affectedKeys().hasOnly(['hero', 'capabilities', 'privacyFirewall', 'analyticsShowcase', 'howItWorks', 'inquiry', 'faqs', 'ctaBanner', 'updatedAt', 'updatedBy']))
-            || (docId == 'subscription_config' && isValidSubscriptionConfig(incoming()) && incoming().diff(existing()).affectedKeys().hasOnly(['monthlyPrice', 'yearlyDiscountPercent', 'resellerCommissionPercent', 'companyUpiId', 'companyUpiName', 'enforcePaywall', 'freeTrialDays', 'retailerTrainingVideoUrl', 'resellerTrainingVideoUrl', 'updatedAt', 'updatedBy']))
+            || (docId == 'subscription_config' && isValidSubscriptionConfig(incoming()) && incoming().diff(existing()).affectedKeys().hasOnly(['monthlyPrice', 'yearlyDiscountPercent', 'resellerCommissionPercent', 'resellerRenewalCommissionPercent', 'companyUpiId', 'companyUpiName', 'enforcePaywall', 'freeTrialDays', 'retailerTrainingVideoUrl', 'resellerTrainingVideoUrl', 'updatedAt', 'updatedBy']))
           ))
           || (docId == 'catalog_meta' && isSuperAdmin() && isValidCatalogMeta(incoming()))
         );
@@ -1009,7 +1061,7 @@ service cloud.firestore {
         && isValidSubscriptionPayment(incoming())
         && incoming().retailerUid == existing().retailerUid
         && incoming().submittedAt == existing().submittedAt
-        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'reviewedAt', 'reviewedBy', 'commissionPercent', 'commissionAmount']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'reviewedAt', 'reviewedBy', 'commissionType', 'commissionPercent', 'commissionPercentApplied', 'commissionAmount', 'referredByResellerUid', 'referredByCode']);
       allow delete: if isValidId(paymentId) && isSuperAdmin();
     }
 
@@ -1027,7 +1079,7 @@ service cloud.firestore {
         && incoming().resellerUid == existing().resellerUid
         && incoming().paymentId == existing().paymentId
         && incoming().createdAt == existing().createdAt
-        && incoming().diff(existing()).affectedKeys().hasOnly(['payoutStatus', 'payoutUtr', 'paidAt', 'resellerUpiId']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['payoutStatus', 'payoutUtr', 'paidAt', 'paidAtMs', 'payoutNote', 'payoutBatchAmount', 'paidBy', 'resellerUpiId']);
       allow delete: if isValidId(commissionId) && isSuperAdmin();
     }
 

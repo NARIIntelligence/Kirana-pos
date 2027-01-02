@@ -128,6 +128,7 @@ export interface NewUserProfileDraftInput {
   requestedShopName?: string;
   referredByResellerUid?: string;
   referredByCode?: string;
+  referredAtMs?: number;
   resellerFullName?: string;
   resellerPhone?: string;
   resellerCity?: string;
@@ -222,6 +223,10 @@ export function buildNewUserProfileFields(
   if (refUid && refCode.length >= 4) {
     fields.referredByResellerUid = refUid;
     fields.referredByCode = refCode;
+    fields.referredAtMs =
+      typeof input.referredAtMs === 'number' && Number.isFinite(input.referredAtMs) && input.referredAtMs > 0
+        ? Math.floor(input.referredAtMs)
+        : Date.now();
   }
 
   return fields;

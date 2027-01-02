@@ -1,14 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
-import { AuthScreen } from './components/AuthScreen';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { LandingPage } from './components/LandingPage';
-import { ManufacturerLandingPage } from './components/ManufacturerLandingPage';
-import { ResellerLandingPage } from './components/ResellerLandingPage';
+import { PageSkeleton } from './components/PageSkeleton';
 import { Toast, ToastMessage } from './components/Toast';
-import { SuperAdminDashboard } from './components/admin/SuperAdminDashboard';
-import { ManufacturerDashboard } from './components/manufacturer/ManufacturerDashboard';
-import { ResellerDashboard } from './components/reseller/ResellerDashboard';
-import { RetailerDashboard } from './components/retailer/RetailerDashboard';
 import {
   type AuthPortal,
   clearPendingPortal,
@@ -20,13 +13,50 @@ import { useCatalogSync } from './hooks/useCatalogSync';
 import { LanguageProvider, useLanguage } from './i18n/LanguageContext';
 import { isValidReferralCode, normalizeReferralCode } from './utils/subscription';
 
+const AuthScreen = lazy(() =>
+  import('./components/AuthScreen').then((m) => ({ default: m.AuthScreen })),
+);
+const LandingPage = lazy(() =>
+  import('./components/LandingPage').then((m) => ({ default: m.LandingPage })),
+);
+const ManufacturerLandingPage = lazy(() =>
+  import('./components/ManufacturerLandingPage').then((m) => ({
+    default: m.ManufacturerLandingPage,
+  })),
+);
+const ResellerLandingPage = lazy(() =>
+  import('./components/ResellerLandingPage').then((m) => ({ default: m.ResellerLandingPage })),
+);
+const SuperAdminDashboard = lazy(() =>
+  import('./components/admin/SuperAdminDashboard').then((m) => ({
+    default: m.SuperAdminDashboard,
+  })),
+);
+const ManufacturerDashboard = lazy(() =>
+  import('./components/manufacturer/ManufacturerDashboard').then((m) => ({
+    default: m.ManufacturerDashboard,
+  })),
+);
+const ResellerDashboard = lazy(() =>
+  import('./components/reseller/ResellerDashboard').then((m) => ({
+    default: m.ResellerDashboard,
+  })),
+);
+const RetailerDashboard = lazy(() =>
+  import('./components/retailer/RetailerDashboard').then((m) => ({
+    default: m.RetailerDashboard,
+  })),
+);
+
 function AppShell() {
   const { t } = useLanguage();
   const authState = useAuth();
+  const effectiveUid = authState.user?.uid ?? authState.profile?.uid ?? null;
   const catalog = useCatalogSync(
     authState.authReady,
-    authState.user?.uid ?? null,
+    effectiveUid,
     authState.profile?.role ?? null,
+    authState.authVerified,
   );
   const [unauthView, setUnauthView] = useState<'landing' | 'partner' | 'manufacturer' | 'auth'>(() => {
     try {
@@ -178,11 +208,7 @@ function AppShell() {
   }, [toast]);
 
   if (!authState.authReady) {
-    return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-        <div className="text-sm text-slate-600">{t('common.loading')}</div>
-      </div>
-    );
+    return <PageSkeleton label={t('common.loading')} />;
   }
 
   if (authState.user && !authState.profile && authState.error) {
@@ -222,50 +248,52 @@ function AppShell() {
     );
   }
 
-  if (!authState.user || !authState.profile) {
+  if (!authState.profile) {
     return (
       <>
-        {unauthView === 'landing' && (
-          <LandingPage
-            onOpenAuth={(mode) => openAuth(mode, 'retailer')}
-            onOpenPartnerProgram={openPartnerProgram}
-            onOpenPartnerAuth={(mode) => openAuth(mode, 'reseller')}
-            onOpenManufacturerPortal={(mode) => openAuth(mode, 'manufacturer')}
-            onOpenManufacturerLanding={openManufacturerLanding}
-          />
-        )}
-        {unauthView === 'manufacturer' && (
-          <ManufacturerLandingPage
-            onBackHome={handleBackToHome}
-            onOpenAuth={(mode) => openAuth(mode, 'manufacturer')}
-            onOpenRetailerAuth={(mode) => openAuth(mode, 'retailer')}
-            onOpenPartnerAuth={(mode) => openAuth(mode, 'reseller')}
-            initialScrollTarget={manufacturerScrollTarget}
-          />
-        )}
-        {unauthView === 'partner' && (
-          <ResellerLandingPage
-            onOpenResellerAuth={(mode) => openAuth(mode, 'reseller')}
-            onBackToRetailer={handleBackToHome}
-            onOpenRetailerAuth={(mode) => openAuth(mode, 'retailer')}
-            onOpenManufacturerPortal={(mode) => openAuth(mode, 'manufacturer')}
-          />
-        )}
-        {unauthView === 'auth' && (
-          <AuthScreen
-            initialPortal={authInitialPortal}
-            initialMode={authInitialMode}
-            error={authState.error}
-            submitting={authState.submitting}
-            onClearError={authState.clearError}
-            onBackToHome={handleBackToHome}
-            onSignInEmail={authState.signInEmail}
-            onSignUpEmail={authState.signUpEmail}
-            onSignUpResellerEmail={authState.signUpResellerEmail}
-            onSignUpManufacturerEmail={authState.signUpManufacturerEmail}
-            onSignInGoogle={authState.signInGoogle}
-          />
-        )}
+        <Suspense fallback={<PageSkeleton label={t('common.loading')} />}>
+          {unauthView === 'landing' && (
+            <LandingPage
+              onOpenAuth={(mode) => openAuth(mode, 'retailer')}
+              onOpenPartnerProgram={openPartnerProgram}
+              onOpenPartnerAuth={(mode) => openAuth(mode, 'reseller')}
+              onOpenManufacturerPortal={(mode) => openAuth(mode, 'manufacturer')}
+              onOpenManufacturerLanding={openManufacturerLanding}
+            />
+          )}
+          {unauthView === 'manufacturer' && (
+            <ManufacturerLandingPage
+              onBackHome={handleBackToHome}
+              onOpenAuth={(mode) => openAuth(mode, 'manufacturer')}
+              onOpenRetailerAuth={(mode) => openAuth(mode, 'retailer')}
+              onOpenPartnerAuth={(mode) => openAuth(mode, 'reseller')}
+              initialScrollTarget={manufacturerScrollTarget}
+            />
+          )}
+          {unauthView === 'partner' && (
+            <ResellerLandingPage
+              onOpenResellerAuth={(mode) => openAuth(mode, 'reseller')}
+              onBackToRetailer={handleBackToHome}
+              onOpenRetailerAuth={(mode) => openAuth(mode, 'retailer')}
+              onOpenManufacturerPortal={(mode) => openAuth(mode, 'manufacturer')}
+            />
+          )}
+          {unauthView === 'auth' && (
+            <AuthScreen
+              initialPortal={authInitialPortal}
+              initialMode={authInitialMode}
+              error={authState.error}
+              submitting={authState.submitting}
+              onClearError={authState.clearError}
+              onBackToHome={handleBackToHome}
+              onSignInEmail={authState.signInEmail}
+              onSignUpEmail={authState.signUpEmail}
+              onSignUpResellerEmail={authState.signUpResellerEmail}
+              onSignUpManufacturerEmail={authState.signUpManufacturerEmail}
+              onSignInGoogle={authState.signInGoogle}
+            />
+          )}
+        </Suspense>
         <Toast toast={toast} onDismiss={() => setToast(null)} />
       </>
     );
@@ -274,15 +302,18 @@ function AppShell() {
   if (authState.profile.role === 'super_admin') {
     return (
       <>
-        <SuperAdminDashboard
-          profile={authState.profile}
-          globalProducts={catalog.globalProducts}
-          inquiries={catalog.manufacturerInquiries}
-          loading={catalog.loadingGlobal}
-          loadingInquiries={catalog.loadingInquiries}
-          onLogout={handleLogout}
-          onNotify={notify}
-        />
+        <Suspense fallback={<PageSkeleton label={t('common.loading')} />}>
+          <SuperAdminDashboard
+            profile={authState.profile}
+            authVerified={authState.authVerified}
+            globalProducts={catalog.globalProducts}
+            inquiries={catalog.manufacturerInquiries}
+            loading={catalog.loadingGlobal}
+            loadingInquiries={catalog.loadingInquiries}
+            onLogout={handleLogout}
+            onNotify={notify}
+          />
+        </Suspense>
         <Toast toast={toast} onDismiss={() => setToast(null)} />
       </>
     );
@@ -291,12 +322,15 @@ function AppShell() {
   if (authState.profile.role === 'reseller') {
     return (
       <>
-        <ResellerDashboard
-          profile={authState.profile}
-          onSaveResellerDetails={authState.saveResellerDetails}
-          onLogout={handleLogout}
-          onNotify={notify}
-        />
+        <Suspense fallback={<PageSkeleton label={t('common.loading')} />}>
+          <ResellerDashboard
+            profile={authState.profile}
+            authVerified={authState.authVerified}
+            onSaveResellerDetails={authState.saveResellerDetails}
+            onLogout={handleLogout}
+            onNotify={notify}
+          />
+        </Suspense>
         <Toast toast={toast} onDismiss={() => setToast(null)} />
       </>
     );
@@ -305,11 +339,13 @@ function AppShell() {
   if (authState.profile.role === 'manufacturer') {
     return (
       <>
-        <ManufacturerDashboard
-          profile={authState.profile}
-          onLogout={handleLogout}
-          onNotify={notify}
-        />
+        <Suspense fallback={<PageSkeleton label={t('common.loading')} />}>
+          <ManufacturerDashboard
+            profile={authState.profile}
+            onLogout={handleLogout}
+            onNotify={notify}
+          />
+        </Suspense>
         <Toast toast={toast} onDismiss={() => setToast(null)} />
       </>
     );
@@ -317,29 +353,33 @@ function AppShell() {
 
   return (
     <>
-      <RetailerDashboard
-        profile={authState.profile}
-        mergedMap={catalog.mergedMap}
-        salesBills={catalog.salesBills}
-        wholesaleBills={catalog.wholesaleBills}
-        loadingGlobal={catalog.loadingGlobal}
-        loadingRetailer={catalog.loadingRetailer}
-        loadingWholesale={catalog.loadingWholesale}
-        pendingSyncOps={catalog.pendingSyncOps}
-        pendingSyncSkus={catalog.pendingSyncSkus}
-        isSyncingTelemetry={catalog.isSyncingTelemetry}
-        onLoadWholesaleBills={catalog.loadWholesaleBills}
-        onSyncNow={catalog.syncNow}
-        onOptimisticOverride={catalog.applyOptimisticOverride}
-        onOptimisticCustomProduct={catalog.applyOptimisticCustomProduct}
-        onOptimisticRemoveCustom={catalog.removeOptimisticCustomProduct}
-        onOptimisticPosSale={catalog.applyOptimisticPosSale}
-        onOptimisticWholesaleSave={catalog.applyOptimisticWholesaleSave}
-        onOptimisticWholesaleDelete={catalog.removeOptimisticWholesale}
-        onSaveProfile={authState.saveProfile}
-        onLogout={handleLogout}
-        onNotify={notify}
-      />
+      <Suspense fallback={<PageSkeleton label={t('common.loading')} />}>
+        <RetailerDashboard
+          profile={authState.profile}
+          authVerified={authState.authVerified}
+          mergedMap={catalog.mergedMap}
+          salesBills={catalog.salesBills}
+          wholesaleBills={catalog.wholesaleBills}
+          loadingGlobal={catalog.loadingGlobal}
+          loadingRetailer={catalog.loadingRetailer}
+          loadingWholesale={catalog.loadingWholesale}
+          pendingSyncOps={catalog.pendingSyncOps}
+          pendingSyncSkus={catalog.pendingSyncSkus}
+          isSyncingTelemetry={catalog.isSyncingTelemetry}
+          onLoadWholesaleBills={catalog.loadWholesaleBills}
+          onSyncNow={catalog.syncNow}
+          onOptimisticOverride={catalog.applyOptimisticOverride}
+          onOptimisticCustomProduct={catalog.applyOptimisticCustomProduct}
+          onOptimisticRemoveCustom={catalog.removeOptimisticCustomProduct}
+          onOptimisticPosSale={catalog.applyOptimisticPosSale}
+          onOptimisticWholesaleSave={catalog.applyOptimisticWholesaleSave}
+          onOptimisticWholesaleDelete={catalog.removeOptimisticWholesale}
+          onSaveProfile={authState.saveProfile}
+          onLinkReferralCode={authState.linkReferralCode}
+          onLogout={handleLogout}
+          onNotify={notify}
+        />
+      </Suspense>
       <Toast toast={toast} onDismiss={() => setToast(null)} />
     </>
   );

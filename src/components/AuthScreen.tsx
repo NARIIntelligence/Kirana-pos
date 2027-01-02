@@ -44,7 +44,7 @@ interface AuthScreenProps {
     password: string,
     input: ManufacturerSignupInput,
   ) => Promise<void>;
-  onSignInGoogle: (portal: AuthPortal) => Promise<void>;
+  onSignInGoogle: (portal: AuthPortal, referralCode?: string) => Promise<void>;
 }
 
 export function AuthScreen({
@@ -106,10 +106,10 @@ export function AuthScreen({
     }
   }, []);
 
-  // Verify referral code when user enters a valid-looking code
+  // Verify referral code when user enters a valid-looking code on Retailer portal (Sign-Up or Google Sign-In)
   useEffect(() => {
     const clean = normalizeReferralCode(referralCode);
-    if (portal !== 'retailer' || mode !== 'signup' || !clean || !isValidReferralCode(clean)) {
+    if (portal !== 'retailer' || !clean || !isValidReferralCode(clean)) {
       setVerifiedPartner('');
       setCheckingRef(false);
       return;
@@ -134,7 +134,21 @@ export function AuthScreen({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [referralCode, portal, mode]);
+  }, [referralCode, portal]);
+
+  const handleReferralCodeChange = (raw: string) => {
+    const normalized = normalizeReferralCode(raw);
+    setReferralCode(normalized);
+    try {
+      if (!normalized) {
+        window.sessionStorage.removeItem(REFERRAL_SESSION_KEY);
+      } else if (isValidReferralCode(normalized)) {
+        window.sessionStorage.setItem(REFERRAL_SESSION_KEY, normalized);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -513,7 +527,7 @@ export function AuthScreen({
                     id="auth-ref"
                     type="text"
                     value={referralCode}
-                    onChange={(e) => setReferralCode(normalizeReferralCode(e.target.value))}
+                    onChange={(e) => handleReferralCodeChange(e.target.value)}
                     placeholder={t('auth.placeholder.referralCode')}
                     className="w-full h-10 px-3 font-mono text-sm uppercase bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/15 outline-none"
                   />
@@ -717,12 +731,43 @@ export function AuthScreen({
                 <div className="h-px flex-1 bg-slate-200" />
               </div>
 
+              {portal === 'retailer' && mode === 'signin' && (
+                <div className="mb-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                  <label htmlFor="auth-ref" className="block text-xs font-medium text-slate-700 mb-1">
+                    {t('auth.label.referralCode')}{' '}
+                    <span className="text-slate-400">({t('common.optional')})</span>
+                  </label>
+                  <input
+                    id="auth-ref"
+                    type="text"
+                    value={referralCode}
+                    onChange={(e) => handleReferralCodeChange(e.target.value)}
+                    placeholder={t('auth.placeholder.referralCode')}
+                    className="w-full h-9 px-3 font-mono text-sm uppercase bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/15 outline-none"
+                  />
+                  {checkingRef && (
+                    <p className="mt-1 text-[11px] text-slate-500">{t('auth.checkingRef')}</p>
+                  )}
+                  {!checkingRef && verifiedPartner && (
+                    <p className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
+                      <CheckCircle2 className="h-3 w-3" />
+                      {t('auth.referredBy', { name: verifiedPartner })}
+                    </p>
+                  )}
+                  {!checkingRef && !verifiedPartner && (
+                    <p className="mt-1 text-[11px] text-slate-500">{t('auth.referralGoogleHint')}</p>
+                  )}
+                </div>
+              )}
+
               <button
                 type="button"
                 disabled={submitting}
                 onClick={() => {
                   savePendingPortal(portal);
-                  void onSignInGoogle(portal);
+                  const cleanRef =
+                    portal === 'retailer' ? normalizeReferralCode(referralCode) : '';
+                  void onSignInGoogle(portal, cleanRef || undefined);
                 }}
                 className="w-full h-10 px-4 text-sm font-medium text-slate-800 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg transition-colors whitespace-nowrap"
               >

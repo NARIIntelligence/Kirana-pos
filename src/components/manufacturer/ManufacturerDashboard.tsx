@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useMemo, useState } from 'react';
 import {
   BadgePercent,
   Boxes,
@@ -23,29 +23,35 @@ import {
 } from 'lucide-react';
 import { auth } from '../../lib/firebase';
 import { UserProfile } from '../../types/models';
-import {
-  downloadExecutiveIntelligenceWorkbook,
-  type ManufacturerExportBundle,
-} from '../../utils/manufacturerExcelExport';
+import type { ManufacturerExportBundle } from '../../utils/manufacturerExcelExport';
 import {
   getEffectiveApprovedKeywords,
   isActiveManufacturerProfile,
   normalizeKeywordList,
 } from '../../utils/manufacturerScope';
+import { TabSkeleton } from '../PageSkeleton';
 import { PWAInstallButton } from '../PWAInstallButton';
-import {
-  ActiveIntelligenceFiltersContext,
-  ManufacturerAiAnalyst,
-} from './ManufacturerAiAnalyst';
-import {
-  IntelligenceViewMode,
-  MarketIntelligenceTab,
-  SuggestedFiltersPatch,
-} from './MarketIntelligenceTab';
-import { MyBrandsCatalogTab } from './MyBrandsCatalogTab';
-import { PeerInsightsView } from './PeerInsightsView';
-import { PricingComplianceView } from './PricingComplianceView';
-import { StockMonitorView } from './StockMonitorView';
+import type { ActiveIntelligenceFiltersContext } from './ManufacturerAiAnalyst';
+import type { IntelligenceViewMode, SuggestedFiltersPatch } from './MarketIntelligenceTab';
+
+const ManufacturerAiAnalyst = lazy(() =>
+  import('./ManufacturerAiAnalyst').then((m) => ({ default: m.ManufacturerAiAnalyst })),
+);
+const MarketIntelligenceTab = lazy(() =>
+  import('./MarketIntelligenceTab').then((m) => ({ default: m.MarketIntelligenceTab })),
+);
+const MyBrandsCatalogTab = lazy(() =>
+  import('./MyBrandsCatalogTab').then((m) => ({ default: m.MyBrandsCatalogTab })),
+);
+const PeerInsightsView = lazy(() =>
+  import('./PeerInsightsView').then((m) => ({ default: m.PeerInsightsView })),
+);
+const PricingComplianceView = lazy(() =>
+  import('./PricingComplianceView').then((m) => ({ default: m.PricingComplianceView })),
+);
+const StockMonitorView = lazy(() =>
+  import('./StockMonitorView').then((m) => ({ default: m.StockMonitorView })),
+);
 
 type ManufacturerView =
   | 'overview'
@@ -213,6 +219,9 @@ export function ManufacturerDashboard({
         throw new Error(json.error || `Failed to export intelligence (${resp.status}).`);
       }
 
+      const { downloadExecutiveIntelligenceWorkbook } = await import(
+        '../../utils/manufacturerExcelExport'
+      );
       const fileName = downloadExecutiveIntelligenceWorkbook(json);
       onNotify('success', `Downloaded 10-sheet executive workbook: ${fileName}`);
     } catch (err) {
@@ -526,109 +535,113 @@ export function ManufacturerDashboard({
 
           {/* Workspace Body */}
           <main className="flex-1 p-3 sm:p-5 max-w-[1600px] w-full mx-auto space-y-4">
-            {activeView === 'catalog' ? (
-              <MyBrandsCatalogTab
-                profile={profile}
-                refreshSignal={refreshSignal}
-                onSyncMetaChange={handleSyncMetaChange}
-                onNotify={onNotify}
-              />
-            ) : activeView === 'pricing' ? (
-              <PricingComplianceView
-                profile={profile}
-                refreshSignal={refreshSignal}
-                initialFilters={sharedFilters}
-                onFiltersChange={handleFiltersChange}
-                onOpenAiAnalyst={() => setAiOpen(true)}
-                onNotify={onNotify}
-              />
-            ) : activeView === 'stock' ? (
-              <StockMonitorView
-                profile={profile}
-                refreshSignal={refreshSignal}
-                initialFilters={sharedFilters}
-                onFiltersChange={handleFiltersChange}
-                onOpenAiAnalyst={() => setAiOpen(true)}
-                onNotify={onNotify}
-              />
-            ) : activeView === 'peers' || activeView === 'territories' ? (
-              <div className="space-y-4">
-                <div className="bg-white border border-slate-200 rounded-xl p-1.5 inline-flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => setActiveView('peers')}
-                    className={`px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap transition-colors ${
-                      activeView === 'peers'
-                        ? 'bg-slate-900 text-white'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    Privacy-Safe Peer Benchmarks
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveView('territories')}
-                    className={`px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap transition-colors ${
-                      activeView === 'territories'
-                        ? 'bg-slate-900 text-white'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    Saved Pincode Territories
-                  </button>
-                </div>
+            <Suspense fallback={<TabSkeleton />}>
+              {activeView === 'catalog' ? (
+                <MyBrandsCatalogTab
+                  profile={profile}
+                  refreshSignal={refreshSignal}
+                  onSyncMetaChange={handleSyncMetaChange}
+                  onNotify={onNotify}
+                />
+              ) : activeView === 'pricing' ? (
+                <PricingComplianceView
+                  profile={profile}
+                  refreshSignal={refreshSignal}
+                  initialFilters={sharedFilters}
+                  onFiltersChange={handleFiltersChange}
+                  onOpenAiAnalyst={() => setAiOpen(true)}
+                  onNotify={onNotify}
+                />
+              ) : activeView === 'stock' ? (
+                <StockMonitorView
+                  profile={profile}
+                  refreshSignal={refreshSignal}
+                  initialFilters={sharedFilters}
+                  onFiltersChange={handleFiltersChange}
+                  onOpenAiAnalyst={() => setAiOpen(true)}
+                  onNotify={onNotify}
+                />
+              ) : activeView === 'peers' || activeView === 'territories' ? (
+                <div className="space-y-4">
+                  <div className="bg-white border border-slate-200 rounded-xl p-1.5 inline-flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setActiveView('peers')}
+                      className={`px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap transition-colors ${
+                        activeView === 'peers'
+                          ? 'bg-slate-900 text-white'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Privacy-Safe Peer Benchmarks
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveView('territories')}
+                      className={`px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap transition-colors ${
+                        activeView === 'territories'
+                          ? 'bg-slate-900 text-white'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Saved Pincode Territories
+                    </button>
+                  </div>
 
-                {activeView === 'peers' ? (
-                  <PeerInsightsView
-                    refreshSignal={refreshSignal}
-                    initialFilters={sharedFilters}
-                    onFiltersChange={handleFiltersChange}
-                    onOpenAiAnalyst={() => setAiOpen(true)}
-                    onNotify={onNotify}
-                  />
-                ) : (
-                  <MarketIntelligenceTab
-                    profile={profile}
-                    mode="territories"
-                    refreshSignal={refreshSignal}
-                    initialFilters={sharedFilters}
-                    externalFilterPatch={externalFilterPatch}
-                    onSwitchMode={handleSwitchIntelligenceMode}
-                    onOpenDomain={handleOpenDomain}
-                    onFiltersChange={handleFiltersChange}
-                    onOpenAiAnalyst={() => setAiOpen(true)}
-                    onNotify={onNotify}
-                  />
-                )}
-              </div>
-            ) : (
-              <MarketIntelligenceTab
-                profile={profile}
-                mode={activeView}
-                refreshSignal={refreshSignal}
-                initialFilters={sharedFilters}
-                externalFilterPatch={externalFilterPatch}
-                onSwitchMode={handleSwitchIntelligenceMode}
-                onOpenDomain={handleOpenDomain}
-                onFiltersChange={handleFiltersChange}
-                onOpenAiAnalyst={() => setAiOpen(true)}
-                onNotify={onNotify}
-              />
-            )}
+                  {activeView === 'peers' ? (
+                    <PeerInsightsView
+                      refreshSignal={refreshSignal}
+                      initialFilters={sharedFilters}
+                      onFiltersChange={handleFiltersChange}
+                      onOpenAiAnalyst={() => setAiOpen(true)}
+                      onNotify={onNotify}
+                    />
+                  ) : (
+                    <MarketIntelligenceTab
+                      profile={profile}
+                      mode="territories"
+                      refreshSignal={refreshSignal}
+                      initialFilters={sharedFilters}
+                      externalFilterPatch={externalFilterPatch}
+                      onSwitchMode={handleSwitchIntelligenceMode}
+                      onOpenDomain={handleOpenDomain}
+                      onFiltersChange={handleFiltersChange}
+                      onOpenAiAnalyst={() => setAiOpen(true)}
+                      onNotify={onNotify}
+                    />
+                  )}
+                </div>
+              ) : (
+                <MarketIntelligenceTab
+                  profile={profile}
+                  mode={activeView}
+                  refreshSignal={refreshSignal}
+                  initialFilters={sharedFilters}
+                  externalFilterPatch={externalFilterPatch}
+                  onSwitchMode={handleSwitchIntelligenceMode}
+                  onOpenDomain={handleOpenDomain}
+                  onFiltersChange={handleFiltersChange}
+                  onOpenAiAnalyst={() => setAiOpen(true)}
+                  onNotify={onNotify}
+                />
+              )}
+            </Suspense>
           </main>
         </div>
 
         {/* Desktop Dockable 420px Right-Hand Split AI Panel */}
         {aiOpen && (
           <aside className="hidden xl:flex w-[420px] shrink-0 h-screen sticky top-0 border-l border-slate-200 bg-white flex-col">
-            <ManufacturerAiAnalyst
-              open={aiOpen}
-              mode="docked"
-              onClose={() => setAiOpen(false)}
-              profile={profile}
-              filters={sharedFilters}
-              onApplySuggestedFilters={handleApplySuggestedFilters}
-            />
+            <Suspense fallback={<div className="p-4"><TabSkeleton /></div>}>
+              <ManufacturerAiAnalyst
+                open={aiOpen}
+                mode="docked"
+                onClose={() => setAiOpen(false)}
+                profile={profile}
+                filters={sharedFilters}
+                onApplySuggestedFilters={handleApplySuggestedFilters}
+              />
+            </Suspense>
           </aside>
         )}
       </div>
@@ -636,14 +649,16 @@ export function ManufacturerDashboard({
       {/* Tablet / Mobile Drawer Overlay AI Panel */}
       {aiOpen && (
         <div className="xl:hidden">
-          <ManufacturerAiAnalyst
-            open={aiOpen}
-            mode="drawer"
-            onClose={() => setAiOpen(false)}
-            profile={profile}
-            filters={sharedFilters}
-            onApplySuggestedFilters={handleApplySuggestedFilters}
-          />
+          <Suspense fallback={null}>
+            <ManufacturerAiAnalyst
+              open={aiOpen}
+              mode="drawer"
+              onClose={() => setAiOpen(false)}
+              profile={profile}
+              filters={sharedFilters}
+              onApplySuggestedFilters={handleApplySuggestedFilters}
+            />
+          </Suspense>
         </div>
       )}
     </div>

@@ -3,9 +3,12 @@ import type { DecodedIdToken } from 'firebase-admin/auth';
 import { getAdminApp, getFirebaseAppletConfig } from './authGuard.ts';
 import {
   buildServerNewUserDocument,
+  evaluateOneTimeReferralLinkEligibility,
+  extractRawReferralCodeFromBody,
+  isEligibleActiveReseller,
+  resolveNewRetailerReferralOutcome,
   resolveServerProvisionRole,
   type ServerEnsureProfileBody,
-  type VerifiedReferralAttribution,
 } from '../src/utils/serverProfileProvision.ts';
 import {
   SHOP_CATEGORIES,
@@ -24,6 +27,14 @@ import {
   normalizeReferralCode,
 } from '../src/utils/subscription.ts';
 import { safeTimestampToMillis } from '../src/utils/timestamp.ts';
+
+export class ProfileProvisionHttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
 
 let cachedDb: Firestore | null = null;
 
@@ -94,6 +105,10 @@ function mapAdminDocToUserProfile(uid: string, d: Record<string, unknown>): User
 
   const subStartMs = safeTimestampToMillis(d.subscriptionStartAt);
   const subExpiresMs = safeTimestampToMillis(d.subscriptionExpiresAt);
+  const referredAtMs =
+    typeof d.referredAtMs === 'number' && Number.isFinite(d.referredAtMs) && d.referredAtMs > 0
+      ? Math.floor(d.referredAtMs)
+      : undefined;
 
   return {
     uid,
@@ -111,6 +126,7 @@ function mapAdminDocToUserProfile(uid: string, d: Record<string, unknown>): User
     receiptFooter: d.receiptFooter ? String(d.receiptFooter) : '',
     referredByResellerUid: d.referredByResellerUid ? String(d.referredByResellerUid) : undefined,
     referredByCode: d.referredByCode ? String(d.referredByCode) : undefined,
+    referredAtMs,
     subscriptionStatus,
     subscriptionPlan,
     subscriptionStartAtMs: subStartMs > 0 ? subStartMs : undefined,
@@ -132,18 +148,104 @@ function mapAdminDocToUserProfile(uid: string, d: Record<string, unknown>): User
 }
 
 /**
+ * Authoritatively resolves an active reseller partner by referral code.
+ * Checks `referral_codes/{code}` first and falls back to querying `users` by `referralCode`
+ * (filtering `role === 'reseller'` and `resellerStatus !== 'suspended'` without requiring a composite index).
+ */
+async function resolveActiveResellerByCode(
+  db: Firestore,
+  rawCode: string,
+  excludeRetailerUid: string,
+): Promise<{ resellerUid: string; code: string; resellerName: string } | null> {
+  const cleanCode = normalizeReferralCode(rawCode);
+  if (!cleanCode || !isValidReferralCode(cleanCode)) return null;
+
+  // 1. Primary lookup via `referral_codes/{cleanCode}`
+  const refSnap = await db.collection('referral_codes').doc(cleanCode).get();
+  if (refSnap.exists) {
+    const refData = refSnap.data() as Record<string, unknown> | undefined;
+    const resellerUid = typeof refData?.resellerUid === 'string' ? refData.resellerUid.trim() : '';
+    if (refData?.active === true && resellerUid && resellerUid !== excludeRetailerUid) {
+      const userSnap = await db.collection('users').doc(resellerUid).get();
+      if (!userSnap.exists) {
+        return {
+          resellerUid,
+          code: cleanCode,
+          resellerName: String(refData.resellerName ?? 'Reseller Partner'),
+        };
+      }
+      const ud = (userSnap.data() ?? {}) as Record<string, unknown>;
+      if (
+        isEligibleActiveReseller(
+          {
+            uid: resellerUid,
+            role: ud.role,
+            resellerStatus: ud.resellerStatus,
+            referralCode: ud.referralCode,
+            fullName: ud.fullName,
+            shopName: ud.shopName,
+          },
+          excludeRetailerUid,
+          cleanCode,
+        )
+      ) {
+        return {
+          resellerUid,
+          code: cleanCode,
+          resellerName: String(ud.fullName || refData.resellerName || 'Reseller Partner'),
+        };
+      }
+    }
+  }
+
+  // 2. Fallback lookup in `users` collection by single-field `referralCode` index
+  const usersSnap = await db
+    .collection('users')
+    .where('referralCode', '==', cleanCode)
+    .limit(5)
+    .get();
+
+  for (const docSnap of usersSnap.docs) {
+    const ud = (docSnap.data() ?? {}) as Record<string, unknown>;
+    if (
+      isEligibleActiveReseller(
+        {
+          uid: docSnap.id,
+          role: ud.role,
+          resellerStatus: ud.resellerStatus,
+          referralCode: ud.referralCode,
+          fullName: ud.fullName,
+          shopName: ud.shopName,
+        },
+        excludeRetailerUid,
+        cleanCode,
+      )
+    ) {
+      return {
+        resellerUid: docSnap.id,
+        code: cleanCode,
+        resellerName: String(ud.fullName || ud.shopName || 'Reseller Partner'),
+      };
+    }
+  }
+
+  return null;
+}
+
+/**
  * Verifies a user's Firestore profile exists or atomically creates it with strict server-enforced
  * role defaults. NEVER overwrites an existing `users/{uid}` document.
  */
 export async function ensureUserProfileServer(
   decoded: DecodedIdToken,
   rawBody: unknown,
-): Promise<{ profile: UserProfile; created: boolean }> {
+): Promise<{ profile: UserProfile; created: boolean; referralWarning?: string }> {
   const db = getProvisionAdminDb();
   const uid = decoded.uid;
   const userRef = db.collection('users').doc(uid);
 
-  // Fast path: if profile already exists, return it immediately without any write.
+  // Fast path: if profile already exists, return it immediately without any write
+  // (existing retailers NEVER have their referredByCode / reseller mapping overwritten).
   const existingSnap = await userRef.get();
   if (existingSnap.exists) {
     return {
@@ -157,21 +259,19 @@ export async function ensureUserProfileServer(
 
   const targetRole = resolveServerProvisionRole(decoded, body.role);
 
-  // For retailer sign-ups with a referral code, verify the referral_codes doc authoritatively on server.
-  let verifiedReferral: VerifiedReferralAttribution | null = null;
-  if (targetRole === 'retailer' && typeof body.referredByCode === 'string') {
-    const cleanCode = normalizeReferralCode(body.referredByCode);
-    if (cleanCode && isValidReferralCode(cleanCode)) {
-      const refSnap = await db.collection('referral_codes').doc(cleanCode).get();
-      if (refSnap.exists) {
-        const refData = refSnap.data() as Record<string, unknown> | undefined;
-        const resellerUid = typeof refData?.resellerUid === 'string' ? refData.resellerUid.trim() : '';
-        if (refData?.active === true && resellerUid && resellerUid !== uid) {
-          verifiedReferral = { resellerUid, code: cleanCode };
-        }
-      }
-    }
-  }
+  // For new retailer sign-ups with an optional referralCode, look up the matching active reseller.
+  // Invalid or unmatched codes NEVER block onboarding.
+  const rawReferralInput = targetRole === 'retailer' ? extractRawReferralCodeFromBody(body) : '';
+  const matchedReseller =
+    targetRole === 'retailer' && rawReferralInput
+      ? await resolveActiveResellerByCode(db, rawReferralInput, uid)
+      : null;
+  const nowMs = Date.now();
+  const { verifiedReferral, referralWarning } = resolveNewRetailerReferralOutcome({
+    rawInput: rawReferralInput,
+    matchedReseller,
+    nowMs,
+  });
 
   // For resellers, prepare candidate referral codes so the transaction can reserve one atomically.
   const resellerCandidates: string[] = [];
@@ -217,6 +317,7 @@ export async function ensureUserProfileServer(
     const { fields } = buildServerNewUserDocument(decoded, body, {
       verifiedReferral,
       reservedReferralCode: reservedCode || undefined,
+      nowMs,
     });
 
     const docPayload: Record<string, unknown> = {
@@ -238,7 +339,6 @@ export async function ensureUserProfileServer(
       });
     }
 
-    const nowMs = Date.now();
     return {
       profile: mapAdminDocToUserProfile(uid, {
         ...fields,
@@ -246,8 +346,97 @@ export async function ensureUserProfileServer(
         updatedAt: nowMs,
       }),
       created: true,
+      ...(referralWarning ? { referralWarning } : {}),
     };
   });
 
   return txResult;
+}
+
+/**
+ * Post-signup one-time safeguard for new retailers (e.g., Google Sign-In directly from the Sign-In tab)
+ * to link a reseller referral code strictly while `referredByCode` is empty and they have
+ * 0 approved paid subscriptions. Once linked, the mapping is locked permanently.
+ */
+export async function linkRetailerReferralServer(
+  decoded: DecodedIdToken,
+  rawBody: unknown,
+): Promise<{
+  referredByCode: string;
+  referredByResellerUid: string;
+  referredAtMs: number;
+  resellerName: string;
+}> {
+  const db = getProvisionAdminDb();
+  const uid = decoded.uid;
+  const rawReferralCode =
+    rawBody && typeof rawBody === 'object'
+      ? (rawBody as { referralCode?: unknown }).referralCode
+      : '';
+
+  const userRef = db.collection('users').doc(uid);
+  const initialUserSnap = await userRef.get();
+  if (!initialUserSnap.exists) {
+    throw new ProfileProvisionHttpError(404, 'Retailer account profile not found.');
+  }
+  const initialData = (initialUserSnap.data() ?? {}) as Record<string, unknown>;
+
+  // Count approved subscription payments for this retailer (single-field retailerUid index)
+  const paymentsSnap = await db
+    .collection('subscription_payments')
+    .where('retailerUid', '==', uid)
+    .get();
+  const approvedCount = paymentsSnap.docs.filter((d) => d.data().status === 'approved').length;
+
+  const eligibility = evaluateOneTimeReferralLinkEligibility({
+    role: initialData.role,
+    existingReferredByCode: initialData.referredByCode,
+    existingReferredByResellerUid: initialData.referredByResellerUid,
+    approvedSubscriptionCount: approvedCount,
+    rawReferralCode,
+  });
+  if (!eligibility.ok) {
+    throw new ProfileProvisionHttpError(eligibility.status, eligibility.error);
+  }
+
+  const match = await resolveActiveResellerByCode(db, eligibility.cleanCode, uid);
+  if (!match) {
+    throw new ProfileProvisionHttpError(
+      400,
+      'Referral code not found or partner account is inactive. Please check the code and try again.',
+    );
+  }
+
+  const referredAtMs = Date.now();
+  await db.runTransaction(async (tx) => {
+    const freshSnap = await tx.get(userRef);
+    if (!freshSnap.exists) {
+      throw new ProfileProvisionHttpError(404, 'Retailer account profile not found.');
+    }
+    const freshData = (freshSnap.data() ?? {}) as Record<string, unknown>;
+    const recheck = evaluateOneTimeReferralLinkEligibility({
+      role: freshData.role,
+      existingReferredByCode: freshData.referredByCode,
+      existingReferredByResellerUid: freshData.referredByResellerUid,
+      approvedSubscriptionCount: approvedCount,
+      rawReferralCode: match.code,
+    });
+    if (!recheck.ok) {
+      throw new ProfileProvisionHttpError(recheck.status, recheck.error);
+    }
+
+    tx.update(userRef, {
+      referredByCode: match.code,
+      referredByResellerUid: match.resellerUid,
+      referredAtMs,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+  });
+
+  return {
+    referredByCode: match.code,
+    referredByResellerUid: match.resellerUid,
+    referredAtMs,
+    resellerName: match.resellerName,
+  };
 }

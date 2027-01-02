@@ -52,6 +52,7 @@ export interface UserProfile {
   // Retailer subscription & referral fields
   referredByResellerUid?: string;
   referredByCode?: string;
+  referredAtMs?: number;
   subscriptionStatus?: SubscriptionStatus;
   subscriptionPlan?: SubscriptionPlan;
   subscriptionStartAtMs?: number;
@@ -115,10 +116,13 @@ export interface PincodeCluster {
   updatedAtMs: number;
 }
 
+export type CommissionType = 'first_sale' | 'renewal';
+
 export interface SubscriptionConfig {
   monthlyPrice: number;
   yearlyDiscountPercent: number;
   resellerCommissionPercent: number;
+  resellerRenewalCommissionPercent: number;
   companyUpiId: string;
   companyUpiName: string;
   enforcePaywall: boolean;
@@ -150,7 +154,9 @@ export interface SubscriptionPayment {
   payerUpiId?: string;
   referredByResellerUid?: string;
   referredByCode?: string;
+  commissionType?: CommissionType;
   commissionPercent: number;
+  commissionPercentApplied?: number;
   commissionAmount: number;
   status: PaymentReviewStatus;
   adminNote?: string;
@@ -162,17 +168,25 @@ export interface SubscriptionPayment {
 export interface ResellerCommission {
   id: string;
   resellerUid: string;
+  resellerCode?: string;
   resellerName: string;
   resellerUpiId: string;
   retailerUid: string;
   shopName: string;
+  retailerShopName?: string;
   paymentId: string;
   planType: SubscriptionPlan;
   retailAmountPaid: number;
+  netSubscriptionAmount?: number;
+  commissionType?: CommissionType;
   commissionPercent: number;
+  commissionPercentApplied?: number;
   commissionAmount: number;
   payoutStatus: PayoutStatus;
   payoutUtr?: string;
+  payoutNote?: string;
+  payoutBatchAmount?: number;
+  paidBy?: string;
   paidAtMs?: number;
   createdAtMs: number;
 }

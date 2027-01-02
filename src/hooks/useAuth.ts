@@ -14,6 +14,8 @@ import {
   ensureResellerReferralCode,
   ensureUserProfile,
   flushTelemetryQueue,
+  LinkedReferralResult,
+  linkRetailerReferralCode,
   lookupReferralCode,
   mapUserProfileData,
   saveResellerProfile,
@@ -26,7 +28,13 @@ import {
   RetailerProfileInput,
   UserProfile,
 } from '../types/models';
-import { normalizeReferralCode } from '../utils/subscription';
+import {
+  AUTH_INIT_SAFETY_TIMEOUT_MS,
+  clearCachedProfile,
+  readCachedProfile,
+  writeCachedProfile,
+} from '../utils/profileCache';
+import { isValidReferralCode, normalizeReferralCode } from '../utils/subscription';
 
 export type AuthPortal = 'retailer' | 'reseller' | 'manufacturer';
 
@@ -69,6 +77,7 @@ export function clearPendingPortal(): void {
 
 export interface AuthState {
   authReady: boolean;
+  authVerified: boolean;
   user: User | null;
   profile: UserProfile | null;
   error: string;
@@ -93,11 +102,12 @@ export interface AuthState {
     password: string,
     input: ManufacturerSignupInput,
   ) => Promise<void>;
-  signInGoogle: (portal?: AuthPortal) => Promise<void>;
+  signInGoogle: (portal?: AuthPortal, referralCode?: string) => Promise<void>;
   logout: () => Promise<void>;
   renameShop: (shopName: string) => Promise<void>;
   saveProfile: (input: RetailerProfileInput) => Promise<RetailerProfileInput>;
   saveResellerDetails: (input: ResellerProfileInput) => Promise<ResellerProfileInput>;
+  linkReferralCode: (referralCode: string) => Promise<LinkedReferralResult>;
 }
 
 async function resolveReferralAttribution(rawCode?: string): Promise<{
@@ -122,6 +132,26 @@ async function resolveReferralAttribution(rawCode?: string): Promise<{
     };
   } catch {
     return {};
+  }
+}
+
+function readSavedReferralCode(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return normalizeReferralCode(window.sessionStorage.getItem(REFERRAL_SESSION_KEY));
+  } catch {
+    return '';
+  }
+}
+
+function saveSavedReferralCode(rawCode?: string): void {
+  if (typeof window === 'undefined') return;
+  const clean = normalizeReferralCode(rawCode);
+  if (!clean || !isValidReferralCode(clean)) return;
+  try {
+    window.sessionStorage.setItem(REFERRAL_SESSION_KEY, clean);
+  } catch {
+    // Ignore storage errors
   }
 }
 
@@ -179,9 +209,11 @@ async function resolveAuthIdentity(nextUser: User): Promise<{
 }
 
 export function useAuth(): AuthState {
-  const [authReady, setAuthReady] = useState(false);
+  const [initialCachedProfile] = useState<UserProfile | null>(() => readCachedProfile());
+  const [authReady, setAuthReady] = useState<boolean>(() => initialCachedProfile !== null);
+  const [authVerified, setAuthVerified] = useState(false);
   const [user, setUser] = useState<User | null>(null);
-  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [profile, setProfile] = useState<UserProfile | null>(initialCachedProfile);
   const [error, setError] = useState('');
   const [portalNotice, setPortalNotice] = useState<PortalNotice | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -201,8 +233,22 @@ export function useAuth(): AuthState {
     let sessionSeq = 0;
     let unsubProfile: (() => void) | null = null;
 
+    // 3-second safety timeout so slow mobile networks never hang indefinitely on the loading screen.
+    // Firebase onAuthStateChanged remains subscribed in the background and upgrades seamlessly.
+    const safetyTimer =
+      typeof window !== 'undefined'
+        ? window.setTimeout(() => {
+            if (active) {
+              setAuthReady(true);
+            }
+          }, AUTH_INIT_SAFETY_TIMEOUT_MS)
+        : null;
+
     const unsubscribeAuth = onAuthStateChanged(auth, async (nextUser) => {
       if (!active) return;
+      if (safetyTimer !== null) {
+        window.clearTimeout(safetyTimer);
+      }
       sessionSeq++;
       const currentSeq = sessionSeq;
       if (unsubProfile) {
@@ -212,7 +258,9 @@ export function useAuth(): AuthState {
 
       setUser(nextUser);
       if (!nextUser) {
+        clearCachedProfile();
         setProfile(null);
+        setAuthVerified(true);
         setAuthReady(true);
         return;
       }
@@ -236,8 +284,12 @@ export function useAuth(): AuthState {
           if (!active || currentSeq !== sessionSeq || auth.currentUser?.uid !== nextUser.uid) {
             return;
           }
+          const rawPendingReferral =
+            intendedPortal === 'retailer' ? readSavedReferralCode() : '';
           const referral =
-            intendedPortal === 'retailer' ? await resolveReferralAttribution() : {};
+            intendedPortal === 'retailer'
+              ? await resolveReferralAttribution(rawPendingReferral || undefined)
+              : {};
           if (!active || currentSeq !== sessionSeq || auth.currentUser?.uid !== nextUser.uid) {
             return;
           }
@@ -246,6 +298,9 @@ export function useAuth(): AuthState {
             : '';
           const fallbackName =
             nextUser.displayName?.trim() || emailPrefix || 'QuickBill Partner';
+
+          const effectiveReferralCode =
+            rawPendingReferral || referral.referredByCode || undefined;
 
           nextProfile = await ensureUserProfile(
             nextUser.uid,
@@ -277,11 +332,18 @@ export function useAuth(): AuthState {
                 : {
                     role: 'retailer',
                     requestedShopName: 'My Retail Store',
+                    referralCode: effectiveReferralCode,
                     ...referral,
+                    onReferralWarning: (warning) => {
+                      if (active && currentSeq === sessionSeq) {
+                        setPortalNotice({ id: Date.now(), kind: 'info', text: warning });
+                      }
+                    },
                   },
           );
 
-          if (referral.referredByCode && nextProfile.role === 'retailer') {
+          // Clear sessionStorage referral code only after profile creation/resolution succeeds.
+          if (effectiveReferralCode && nextProfile.role === 'retailer') {
             clearSavedReferralCode();
           }
         }
@@ -319,6 +381,7 @@ export function useAuth(): AuthState {
         }
 
         if (!active || currentSeq !== sessionSeq) return;
+        writeCachedProfile(nextProfile);
         setProfile(nextProfile);
         setError('');
 
@@ -332,6 +395,7 @@ export function useAuth(): AuthState {
                 nextUser.uid,
                 snap.data() as Record<string, unknown>,
               );
+              writeCachedProfile(liveProfile);
               setProfile(liveProfile);
               if (
                 liveProfile.role === 'reseller' &&
@@ -342,7 +406,10 @@ export function useAuth(): AuthState {
                 repairedCodeUidsRef.current.add(liveProfile.uid);
                 void ensureResellerReferralCode(liveProfile)
                   .then((updated) => {
-                    if (active && currentSeq === sessionSeq) setProfile(updated);
+                    if (active && currentSeq === sessionSeq) {
+                      writeCachedProfile(updated);
+                      setProfile(updated);
+                    }
                   })
                   .catch(() => {
                     repairedCodeUidsRef.current.delete(liveProfile.uid);
@@ -365,6 +432,7 @@ export function useAuth(): AuthState {
         }
       } finally {
         if (active && currentSeq === sessionSeq) {
+          setAuthVerified(true);
           setAuthReady(true);
         }
       }
@@ -372,6 +440,9 @@ export function useAuth(): AuthState {
 
     return () => {
       active = false;
+      if (safetyTimer !== null) {
+        window.clearTimeout(safetyTimer);
+      }
       if (unsubProfile) unsubProfile();
       unsubscribeAuth();
     };
@@ -408,7 +479,8 @@ export function useAuth(): AuthState {
       });
 
       try {
-        const referral = await resolveReferralAttribution(referralCode);
+        const cleanCode = normalizeReferralCode(referralCode) || readSavedReferralCode();
+        const referral = await resolveReferralAttribution(cleanCode || undefined);
         const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
         const identity = await resolveAuthIdentity(cred.user);
         const created = await ensureUserProfile(
@@ -420,11 +492,16 @@ export function useAuth(): AuthState {
           {
             requestedShopName: shopName.trim() || 'My Retail Store',
             role: 'retailer',
+            referralCode: cleanCode || referral.referredByCode || undefined,
             ...referral,
+            onReferralWarning: (warning) => {
+              setPortalNotice({ id: Date.now(), kind: 'info', text: warning });
+            },
           },
         );
-        if (referral.referredByCode) clearSavedReferralCode();
+        if (cleanCode || referral.referredByCode) clearSavedReferralCode();
         clearPendingPortal();
+        writeCachedProfile(created);
         setProfile(created);
         deferred.resolve({ ok: true, profile: created });
       } catch (err) {
@@ -468,6 +545,7 @@ export function useAuth(): AuthState {
           },
         );
         clearPendingPortal();
+        writeCachedProfile(created);
         setProfile(created);
         deferred.resolve({ ok: true, profile: created });
       } catch (err) {
@@ -515,6 +593,7 @@ export function useAuth(): AuthState {
           },
         );
         clearPendingPortal();
+        writeCachedProfile(created);
         setProfile(created);
         deferred.resolve({ ok: true, profile: created });
       } catch (err) {
@@ -530,19 +609,25 @@ export function useAuth(): AuthState {
     [],
   );
 
-  const signInGoogle = useCallback(async (portal: AuthPortal = 'retailer') => {
-    setSubmitting(true);
-    setError('');
-    savePendingPortal(portal);
-    try {
-      await signInWithPopup(auth, googleProvider);
-    } catch (err) {
-      clearPendingPortal();
-      setError(formatAuthError(err));
-    } finally {
-      setSubmitting(false);
-    }
-  }, []);
+  const signInGoogle = useCallback(
+    async (portal: AuthPortal = 'retailer', referralCode?: string) => {
+      setSubmitting(true);
+      setError('');
+      savePendingPortal(portal);
+      if (portal === 'retailer' && referralCode) {
+        saveSavedReferralCode(referralCode);
+      }
+      try {
+        await signInWithPopup(auth, googleProvider);
+      } catch (err) {
+        clearPendingPortal();
+        setError(formatAuthError(err));
+      } finally {
+        setSubmitting(false);
+      }
+    },
+    [],
+  );
 
   const logout = useCallback(async () => {
     setError('');
@@ -559,6 +644,7 @@ export function useAuth(): AuthState {
       await signOut(auth);
     } finally {
       clearPendingPortal();
+      clearCachedProfile();
       setProfile(null);
     }
   }, []);
@@ -567,9 +653,12 @@ export function useAuth(): AuthState {
     async (shopName: string) => {
       if (!user) return;
       await updateShopName(user.uid, shopName);
-      setProfile((prev) =>
-        prev ? { ...prev, shopName: shopName.trim(), updatedAtMs: Date.now() } : prev,
-      );
+      setProfile((prev) => {
+        if (!prev) return prev;
+        const next = { ...prev, shopName: shopName.trim(), updatedAtMs: Date.now() };
+        writeCachedProfile(next);
+        return next;
+      });
     },
     [user],
   );
@@ -578,15 +667,16 @@ export function useAuth(): AuthState {
     async (input: RetailerProfileInput) => {
       if (!user) throw new Error('You must be signed in to update your profile.');
       const saved = await saveRetailerProfile(user.uid, input);
-      setProfile((prev) =>
-        prev
-          ? {
-              ...prev,
-              ...saved,
-              updatedAtMs: Date.now(),
-            }
-          : prev,
-      );
+      setProfile((prev) => {
+        if (!prev) return prev;
+        const next = {
+          ...prev,
+          ...saved,
+          updatedAtMs: Date.now(),
+        };
+        writeCachedProfile(next);
+        return next;
+      });
       return saved;
     },
     [user],
@@ -596,26 +686,49 @@ export function useAuth(): AuthState {
     async (input: ResellerProfileInput) => {
       if (!user) throw new Error('You must be signed in to update your partner profile.');
       const saved = await saveResellerProfile(user.uid, input);
-      setProfile((prev) =>
-        prev
-          ? {
-              ...prev,
-              fullName: saved.fullName,
-              phone: saved.phone,
-              city: saved.city,
-              upiId: saved.upiId,
-              shopName: `Partner — ${saved.fullName}`,
-              updatedAtMs: Date.now(),
-            }
-          : prev,
-      );
+      setProfile((prev) => {
+        if (!prev) return prev;
+        const next = {
+          ...prev,
+          fullName: saved.fullName,
+          phone: saved.phone,
+          city: saved.city,
+          upiId: saved.upiId,
+          shopName: `Partner — ${saved.fullName}`,
+          updatedAtMs: Date.now(),
+        };
+        writeCachedProfile(next);
+        return next;
+      });
       return saved;
+    },
+    [user],
+  );
+
+  const linkReferralCode = useCallback(
+    async (referralCode: string) => {
+      if (!user) throw new Error('You must be signed in to link a reseller partner code.');
+      const linked = await linkRetailerReferralCode(user.uid, referralCode);
+      setProfile((prev) => {
+        if (!prev) return prev;
+        const next: UserProfile = {
+          ...prev,
+          referredByCode: linked.referredByCode,
+          referredByResellerUid: linked.referredByResellerUid,
+          referredAtMs: linked.referredAtMs,
+          updatedAtMs: Date.now(),
+        };
+        writeCachedProfile(next);
+        return next;
+      });
+      return linked;
     },
     [user],
   );
 
   return {
     authReady,
+    authVerified,
     user,
     profile,
     error,
@@ -632,5 +745,6 @@ export function useAuth(): AuthState {
     renameShop,
     saveProfile,
     saveResellerDetails,
+    linkReferralCode,
   };
 }

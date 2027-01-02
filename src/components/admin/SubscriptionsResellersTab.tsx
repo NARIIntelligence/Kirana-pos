@@ -1,8 +1,12 @@
 import { collection, onSnapshot } from 'firebase/firestore';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
+  Clock,
+  Copy,
   CreditCard,
+  Download,
   Handshake,
   IndianRupee,
   Save,
@@ -23,7 +27,7 @@ import {
   mapResellerCommissionDoc,
   mapSubscriptionPaymentDoc,
   mapUserProfileData,
-  markCommissionPaid,
+  markCommissionsBatchPaid,
   rejectSubscriptionPayment,
   saveSubscriptionConfig,
 } from '../../lib/firestoreOps';
@@ -35,20 +39,29 @@ import type {
   SubscriptionStatus,
   UserProfile,
 } from '../../types/models';
-import { formatDateTime, formatINR } from '../../utils/format';
+import { formatDateTime, formatINR, round2 } from '../../utils/format';
 import {
+  buildResellerPayoutSummaries,
+  buildResellerPayoutsCsv,
   computeCommissionAmount,
+  computeResellerPayoutTotals,
+  computeTieredResellerCommission,
   computeYearlyBasePrice,
   computeYearlyPrice,
   computeYearlySavings,
+  filterCommissionsByPayoutStatus,
+  filterResellerSummariesByPayoutStatus,
   formatShortDate,
+  hasPriorApprovedPayment,
   isValidUtrNumber,
   validateSubscriptionConfig,
+  type PayoutFilterStatus,
+  type ResellerPayoutSummaryRow,
 } from '../../utils/subscription';
 import { UpiQrCode } from '../UpiQrCode';
 import { YouTubeEmbedCard } from '../YouTubeEmbedCard';
 
-type SubTab = 'settings' | 'payments' | 'resellers';
+type SubTab = 'settings' | 'payments' | 'payouts' | 'resellers';
 
 interface SubscriptionsResellersTabProps {
   adminEmail: string;
@@ -75,11 +88,17 @@ export function SubscriptionsResellersTab({
   // UI filters & action state
   const [busyId, setBusyId] = useState<string | null>(null);
   const [retailerSearch, setRetailerSearch] = useState('');
+  const [payoutFilter, setPayoutFilter] = useState<PayoutFilterStatus>('all');
+  const [payoutSearch, setPayoutSearch] = useState('');
+  const [copiedUpiKey, setCopiedUpiKey] = useState<string | null>(null);
   const [rejectModal, setRejectModal] = useState<{ payment: SubscriptionPayment; note: string } | null>(null);
-  const [payoutModal, setPayoutModal] = useState<{
-    commission: ResellerCommission;
+  const [batchPayoutModal, setBatchPayoutModal] = useState<{
+    summary: ResellerPayoutSummaryRow;
+    selectedIds: string[];
     upiId: string;
+    paidAmount: string;
     utr: string;
+    note: string;
   } | null>(null);
   const [editRetailer, setEditRetailer] = useState<{
     user: UserProfile;
@@ -173,30 +192,71 @@ export function SubscriptionsResellersTab({
     return map;
   }, [resellers]);
 
-  const resellerStats = useMemo(() => {
-    const map = new Map<string, { retailers: number; earned: number; pending: number; paid: number }>();
-    for (const r of retailers) {
-      if (!r.referredByResellerUid) continue;
-      const cur = map.get(r.referredByResellerUid) ?? { retailers: 0, earned: 0, pending: 0, paid: 0 };
-      cur.retailers++;
-      map.set(r.referredByResellerUid, cur);
-    }
-    for (const c of commissions) {
-      const cur = map.get(c.resellerUid) ?? { retailers: 0, earned: 0, pending: 0, paid: 0 };
-      cur.earned += c.commissionAmount;
-      if (c.payoutStatus === 'paid') cur.paid += c.commissionAmount;
-      else cur.pending += c.commissionAmount;
-      map.set(c.resellerUid, cur);
+  const globalPayoutTotals = useMemo(
+    () => computeResellerPayoutTotals(commissions),
+    [commissions],
+  );
+
+  const resellerPayoutSummaries = useMemo(
+    () => buildResellerPayoutSummaries(resellers, retailers, commissions),
+    [resellers, retailers, commissions],
+  );
+
+  const resellerSummaryByUid = useMemo(() => {
+    const map = new Map<string, ResellerPayoutSummaryRow>();
+    for (const row of resellerPayoutSummaries) {
+      map.set(row.resellerUid, row);
     }
     return map;
-  }, [retailers, commissions]);
+  }, [resellerPayoutSummaries]);
 
-  // Live pricing preview numbers
+  const filteredPayoutSummaries = useMemo(() => {
+    const byStatus = filterResellerSummariesByPayoutStatus(resellerPayoutSummaries, payoutFilter);
+    const q = payoutSearch.trim().toLowerCase();
+    if (!q) return byStatus;
+    return byStatus.filter(
+      (s) =>
+        s.resellerName.toLowerCase().includes(q) ||
+        s.referralCode.toLowerCase().includes(q) ||
+        s.upiId.toLowerCase().includes(q) ||
+        s.email.toLowerCase().includes(q) ||
+        s.phone.toLowerCase().includes(q),
+    );
+  }, [resellerPayoutSummaries, payoutFilter, payoutSearch]);
+
+  const filteredAuditCommissions = useMemo(() => {
+    const byStatus = filterCommissionsByPayoutStatus(commissions, payoutFilter);
+    const q = payoutSearch.trim().toLowerCase();
+    if (!q) return byStatus;
+    return byStatus.filter((c) => {
+      const liveReseller = resellerMap.get(c.resellerUid);
+      const code = liveReseller?.referralCode || c.resellerCode || '';
+      const upi = liveReseller?.upiId || c.resellerUpiId || '';
+      const shop = c.retailerShopName || c.shopName || '';
+      return (
+        c.resellerName.toLowerCase().includes(q) ||
+        code.toLowerCase().includes(q) ||
+        upi.toLowerCase().includes(q) ||
+        shop.toLowerCase().includes(q) ||
+        (c.payoutUtr || '').toLowerCase().includes(q)
+      );
+    });
+  }, [commissions, payoutFilter, payoutSearch, resellerMap]);
+
+  // Live pricing & 2-tier commission preview numbers
   const yearlyBase = computeYearlyBasePrice(draft.monthlyPrice);
   const yearlyPrice = computeYearlyPrice(draft.monthlyPrice, draft.yearlyDiscountPercent);
   const yearlySavings = computeYearlySavings(draft.monthlyPrice, draft.yearlyDiscountPercent);
   const monthlyComm = computeCommissionAmount(draft.monthlyPrice, draft.resellerCommissionPercent);
+  const monthlyRenewalComm = computeCommissionAmount(
+    draft.monthlyPrice,
+    draft.resellerRenewalCommissionPercent,
+  );
   const yearlyComm = computeCommissionAmount(yearlyPrice, draft.resellerCommissionPercent);
+  const yearlyRenewalComm = computeCommissionAmount(
+    yearlyPrice,
+    draft.resellerRenewalCommissionPercent,
+  );
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -208,7 +268,7 @@ export function SubscriptionsResellersTab({
     setSavingConfig(true);
     try {
       await saveSubscriptionConfig(draft, adminEmail);
-      onNotify('success', 'Subscription pricing, UPI & training settings saved live.');
+      onNotify('success', 'Subscription pricing, 2-tier commission, UPI & training settings saved live.');
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Could not save settings.');
     } finally {
@@ -219,7 +279,10 @@ export function SubscriptionsResellersTab({
   const handleApprovePayment = async (payment: SubscriptionPayment) => {
     setBusyId(payment.id);
     try {
-      await approveSubscriptionPayment(payment, adminEmail, liveConfig.resellerCommissionPercent);
+      await approveSubscriptionPayment(payment, adminEmail, {
+        resellerCommissionPercent: liveConfig.resellerCommissionPercent,
+        resellerRenewalCommissionPercent: liveConfig.resellerRenewalCommissionPercent,
+      });
       onNotify('success', `Approved payment for ${payment.shopName} and activated subscription.`);
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Approval failed.');
@@ -293,22 +356,137 @@ export function SubscriptionsResellersTab({
     }
   };
 
-  const handleMarkPayoutPaid = async () => {
-    if (!payoutModal) return;
-    if (!isValidUtrNumber(payoutModal.utr)) {
-      onNotify('error', 'Enter a valid payout UTR / transaction ID (6–40 chars).');
+  const handleCopyUpi = async (upiId: string, key: string) => {
+    if (!upiId.trim()) return;
+    try {
+      await navigator.clipboard.writeText(upiId.trim());
+      setCopiedUpiKey(key);
+      onNotify('success', `Copied UPI ID: ${upiId.trim()}`);
+      window.setTimeout(() => {
+        setCopiedUpiKey((curr) => (curr === key ? null : curr));
+      }, 2000);
+    } catch {
+      onNotify('error', 'Could not copy UPI ID to clipboard.');
+    }
+  };
+
+  const openBatchPayoutModal = (
+    summary: ResellerPayoutSummaryRow,
+    initialCommissionIds?: string[],
+  ) => {
+    const pending = summary.pendingCommissions;
+    const chosenIds =
+      initialCommissionIds && initialCommissionIds.length > 0
+        ? initialCommissionIds
+        : pending.map((c) => c.id);
+    const chosenSet = new Set(chosenIds);
+    const initialSum = round2(
+      pending
+        .filter((c) => chosenSet.has(c.id))
+        .reduce((acc, c) => acc + c.commissionAmount, 0),
+    );
+    setBatchPayoutModal({
+      summary,
+      selectedIds: chosenIds,
+      upiId: summary.upiId || pending[0]?.resellerUpiId || '',
+      paidAmount: initialSum > 0 ? initialSum.toFixed(2) : '',
+      utr: '',
+      note: '',
+    });
+  };
+
+  const handleToggleBatchCommissionId = (commissionId: string) => {
+    setBatchPayoutModal((prev) => {
+      if (!prev) return prev;
+      const exists = prev.selectedIds.includes(commissionId);
+      const nextIds = exists
+        ? prev.selectedIds.filter((id) => id !== commissionId)
+        : [...prev.selectedIds, commissionId];
+      const nextSet = new Set(nextIds);
+      const nextSum = round2(
+        prev.summary.pendingCommissions
+          .filter((c) => nextSet.has(c.id))
+          .reduce((acc, c) => acc + c.commissionAmount, 0),
+      );
+      return {
+        ...prev,
+        selectedIds: nextIds,
+        paidAmount: nextSum > 0 ? nextSum.toFixed(2) : '0.00',
+      };
+    });
+  };
+
+  const handleSelectAllBatchPending = (selectAll: boolean) => {
+    setBatchPayoutModal((prev) => {
+      if (!prev) return prev;
+      const nextIds = selectAll ? prev.summary.pendingCommissions.map((c) => c.id) : [];
+      const nextSum = selectAll
+        ? round2(
+            prev.summary.pendingCommissions.reduce((acc, c) => acc + c.commissionAmount, 0),
+          )
+        : 0;
+      return {
+        ...prev,
+        selectedIds: nextIds,
+        paidAmount: nextSum.toFixed(2),
+      };
+    });
+  };
+
+  const handleConfirmBatchPayout = async () => {
+    if (!batchPayoutModal) return;
+    if (batchPayoutModal.selectedIds.length === 0) {
+      onNotify('error', 'Select at least one pending commission row to mark as paid.');
       return;
     }
-    setBusyId(payoutModal.commission.id);
+    if (!isValidUtrNumber(batchPayoutModal.utr)) {
+      onNotify('error', 'Enter a valid payout UTR / UPI Reference No. (6–40 chars).');
+      return;
+    }
+    const parsedPaidAmount = Number(batchPayoutModal.paidAmount);
+    if (!Number.isFinite(parsedPaidAmount) || parsedPaidAmount <= 0) {
+      onNotify('error', 'Enter a valid Paid Amount greater than ₹0.');
+      return;
+    }
+    setBusyId(`payout:${batchPayoutModal.summary.resellerUid}`);
     try {
-      await markCommissionPaid(payoutModal.commission.id, payoutModal.utr, payoutModal.upiId);
-      onNotify('success', `Commission marked as paid to ${payoutModal.commission.resellerName}.`);
-      setPayoutModal(null);
+      const updatedCount = await markCommissionsBatchPaid({
+        commissionIds: batchPayoutModal.selectedIds,
+        payoutUtr: batchPayoutModal.utr,
+        resellerUpiId: batchPayoutModal.upiId,
+        paidAmount: parsedPaidAmount,
+        payoutNote: batchPayoutModal.note,
+        adminEmail,
+      });
+      onNotify(
+        'success',
+        `Marked ${updatedCount} commission ${updatedCount === 1 ? 'entry' : 'entries'} (${formatINR(parsedPaidAmount)}) paid to ${batchPayoutModal.summary.resellerName}.`,
+      );
+      setBatchPayoutModal(null);
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Failed to record payout.');
     } finally {
       setBusyId(null);
     }
+  };
+
+  const handleExportPayoutsCsv = () => {
+    if (filteredAuditCommissions.length === 0) {
+      onNotify('error', 'No commission rows match the current filter to export.');
+      return;
+    }
+    const csv = buildResellerPayoutsCsv(filteredAuditCommissions, resellerMap);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    link.href = url;
+    link.setAttribute('download', `quickbill-reseller-payouts-${payoutFilter}-${dateStamp}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    onNotify('success', `Exported ${filteredAuditCommissions.length} commission rows to CSV.`);
   };
 
   return (
@@ -346,6 +524,23 @@ export function SubscriptionsResellersTab({
         </button>
         <button
           type="button"
+          onClick={() => setSubTab('payouts')}
+          className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition sm:text-sm ${
+            subTab === 'payouts'
+              ? 'bg-emerald-700 text-white'
+              : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+          }`}
+        >
+          <Wallet className="h-4 w-4" />
+          Reseller Payouts
+          {pendingPayoutsCount > 0 && (
+            <span className="rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-bold text-slate-950">
+              {pendingPayoutsCount}
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
           onClick={() => setSubTab('resellers')}
           className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition sm:text-sm ${
             subTab === 'resellers'
@@ -354,12 +549,7 @@ export function SubscriptionsResellersTab({
           }`}
         >
           <Users className="h-4 w-4" />
-          Resellers &amp; UPI Payouts
-          {pendingPayoutsCount > 0 && (
-            <span className="rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-bold text-slate-950">
-              {pendingPayoutsCount}
-            </span>
-          )}
+          Reseller Partners ({resellers.length})
         </button>
       </div>
 
@@ -371,7 +561,7 @@ export function SubscriptionsResellersTab({
               Global Subscription, Commission &amp; UPI Settings
             </h2>
 
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-700">
                   Monthly Price (₹)
@@ -402,7 +592,7 @@ export function SubscriptionsResellersTab({
               </div>
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-700">
-                  Reseller Commission (%)
+                  First Sale Commission % (Net Ex-GST)
                 </label>
                 <input
                   type="number"
@@ -411,6 +601,24 @@ export function SubscriptionsResellersTab({
                   value={draft.resellerCommissionPercent}
                   onChange={(e) =>
                     setDraft((p) => ({ ...p, resellerCommissionPercent: Number(e.target.value) }))
+                  }
+                  className="h-10 w-full rounded-lg border border-slate-300 px-3 font-mono text-sm outline-none focus:border-emerald-700"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Renewal Commission % (Ongoing Net Ex-GST)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={80}
+                  value={draft.resellerRenewalCommissionPercent}
+                  onChange={(e) =>
+                    setDraft((p) => ({
+                      ...p,
+                      resellerRenewalCommissionPercent: Number(e.target.value),
+                    }))
                   }
                   className="h-10 w-full rounded-lg border border-slate-300 px-3 font-mono text-sm outline-none focus:border-emerald-700"
                 />
@@ -526,28 +734,37 @@ export function SubscriptionsResellersTab({
                 Live Pricing &amp; Commission Preview
               </div>
               <div className="grid grid-cols-2 gap-3 text-xs">
-                <div className="rounded-xl bg-white p-3 border border-emerald-100">
-                  <div className="text-slate-500">Monthly Plan</div>
+                <div className="rounded-xl bg-white p-3 border border-emerald-100 space-y-0.5">
+                  <div className="text-slate-500">Monthly Plan (Net Ex-GST)</div>
                   <div className="mt-1 text-lg font-extrabold text-slate-900">
-                    {formatINR(draft.monthlyPrice, true)}
+                    {formatINR(draft.monthlyPrice, true)} <span className="text-xs font-semibold text-slate-500">+ GST</span>
                   </div>
                   <div className="text-[11px] text-emerald-700 font-semibold">
-                    Partner earns {formatINR(monthlyComm)}
+                    First sale: {formatINR(monthlyComm)} ({draft.resellerCommissionPercent}%)
+                  </div>
+                  <div className="text-[11px] text-indigo-700 font-semibold">
+                    Renewal: {formatINR(monthlyRenewalComm)} ({draft.resellerRenewalCommissionPercent}%)
                   </div>
                 </div>
-                <div className="rounded-xl bg-white p-3 border border-emerald-100">
+                <div className="rounded-xl bg-white p-3 border border-emerald-100 space-y-0.5">
                   <div className="text-slate-500">Yearly Plan ({draft.yearlyDiscountPercent}% off)</div>
                   <div className="mt-1 text-lg font-extrabold text-slate-900">
-                    {formatINR(yearlyPrice, true)}
+                    {formatINR(yearlyPrice, true)} <span className="text-xs font-semibold text-slate-500">+ GST</span>
                   </div>
-                  <div className="text-[11px] text-slate-500 line-through">
-                    {formatINR(yearlyBase, true)}
+                  <div className="text-[11px] text-slate-500">
+                    <span className="line-through">{formatINR(yearlyBase, true)}</span> · Saves {formatINR(yearlySavings, true)}
                   </div>
                   <div className="text-[11px] text-emerald-700 font-semibold">
-                    Saves {formatINR(yearlySavings, true)} · Partner earns {formatINR(yearlyComm)}
+                    First sale: {formatINR(yearlyComm)} ({draft.resellerCommissionPercent}%)
+                  </div>
+                  <div className="text-[11px] text-indigo-700 font-semibold">
+                    Renewal: {formatINR(yearlyRenewalComm)} ({draft.resellerRenewalCommissionPercent}%)
                   </div>
                 </div>
               </div>
+              <p className="text-[11px] text-emerald-900/80 leading-relaxed">
+                {draft.resellerCommissionPercent}% on first sale · {draft.resellerRenewalCommissionPercent}% ongoing on every renewal. Calculated strictly on net ex-GST software subscription revenue (never on gross hardware kit prices).
+              </p>
             </div>
 
             <YouTubeEmbedCard
@@ -613,14 +830,42 @@ export function SubscriptionsResellersTab({
                           {p.payerUpiId && <div className="text-slate-500">{p.payerUpiId}</div>}
                         </td>
                         <td className="px-4 py-3 text-xs text-slate-600">
-                          {p.referredByCode ? (
-                            <>
-                              <div className="font-mono font-semibold text-emerald-700">
-                                {p.referredByCode}
+                          {p.referredByCode || p.referredByResellerUid ? (() => {
+                            const isPending = p.status === 'pending';
+                            const isRenewal = isPending
+                              ? hasPriorApprovedPayment(payments, p.retailerUid, p.id)
+                              : p.commissionType === 'renewal';
+                            const preview = isPending
+                              ? computeTieredResellerCommission({
+                                  amountPaid: p.amountPaid,
+                                  isRenewal,
+                                  config: liveConfig,
+                                })
+                              : null;
+                            const pct = preview
+                              ? preview.commissionPercentApplied
+                              : (p.commissionPercentApplied ?? p.commissionPercent);
+                            const amt = preview ? preview.commissionAmount : p.commissionAmount;
+                            return (
+                              <div className="space-y-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-mono font-semibold text-emerald-700">
+                                    {p.referredByCode || 'Partner'}
+                                  </span>
+                                  <span
+                                    className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                      isRenewal
+                                        ? 'bg-indigo-100 text-indigo-800'
+                                        : 'bg-emerald-100 text-emerald-800'
+                                    }`}
+                                  >
+                                    {isRenewal ? `Renewal (${pct}%)` : `First (${pct}%)`}
+                                  </span>
+                                </div>
+                                <div className="font-mono text-slate-700">{formatINR(amt)}</div>
                               </div>
-                              <div>{formatINR(p.commissionAmount)} ({p.commissionPercent}%)</div>
-                            </>
-                          ) : (
+                            );
+                          })() : (
                             'Direct'
                           )}
                         </td>
@@ -773,20 +1018,244 @@ export function SubscriptionsResellersTab({
         </div>
       )}
 
-      {/* Sub-Tab 3: Resellers & UPI Payouts */}
-      {subTab === 'resellers' && (
+      {/* Sub-Tab 3: Reseller Payouts Manager */}
+      {subTab === 'payouts' && (
         <div className="space-y-6">
-          {/* Pending Commission Payouts Queue */}
+          {/* Global Paid vs. Left Summary Strip */}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+              <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                Total Earned (All Partners)
+              </div>
+              <div className="mt-1.5 font-mono text-2xl font-extrabold text-slate-900">
+                {formatINR(globalPayoutTotals.totalEarned)}
+              </div>
+              <div className="mt-1 text-xs text-slate-500">
+                {globalPayoutTotals.firstSaleCount} first sales · {globalPayoutTotals.renewalCount} renewals
+              </div>
+            </div>
+            <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-5 shadow-xs">
+              <div className="text-xs font-bold uppercase tracking-wider text-emerald-700">
+                Total Paid Out
+              </div>
+              <div className="mt-1.5 font-mono text-2xl font-extrabold text-emerald-900">
+                {formatINR(globalPayoutTotals.totalPaid)}
+              </div>
+              <div className="mt-1 text-xs text-emerald-800">
+                {globalPayoutTotals.paidCount} settled UPI {globalPayoutTotals.paidCount === 1 ? 'entry' : 'entries'}
+              </div>
+            </div>
+            <div
+              className={`rounded-2xl border p-5 shadow-xs ${
+                globalPayoutTotals.balanceLeft > 0
+                  ? 'border-amber-300 bg-amber-50'
+                  : 'border-slate-200 bg-white'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold uppercase tracking-wider text-amber-800">
+                  Balance Left to Pay
+                </span>
+                {globalPayoutTotals.pendingCount > 0 && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-200/80 px-2 py-0.5 text-[10px] font-bold text-amber-950">
+                    <Clock className="h-3 w-3" />
+                    {globalPayoutTotals.pendingCount} pending
+                  </span>
+                )}
+              </div>
+              <div className="mt-1.5 font-mono text-2xl font-extrabold text-amber-950">
+                {formatINR(globalPayoutTotals.balanceLeft)}
+              </div>
+              <div className="mt-1 text-xs text-amber-900/80">
+                Total Earned − Total Paid across active partners
+              </div>
+            </div>
+          </div>
+
+          {/* Filter Toolbar & CSV Export */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-xs">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'all', label: `All (${commissions.length})` },
+                  { id: 'pending', label: `Pending Only (${globalPayoutTotals.pendingCount})` },
+                  { id: 'paid', label: `Paid Only (${globalPayoutTotals.paidCount})` },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setPayoutFilter(tab.id)}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                    payoutFilter === tab.id
+                      ? 'bg-emerald-700 text-white'
+                      : 'border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative w-56 sm:w-64">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={payoutSearch}
+                  onChange={(e) => setPayoutSearch(e.target.value)}
+                  placeholder="Search partner, code, UPI, UTR..."
+                  className="h-9 w-full rounded-lg border border-slate-300 pl-8 pr-3 text-xs outline-none focus:border-emerald-700"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={handleExportPayoutsCsv}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Export CSV
+              </button>
+            </div>
+          </div>
+
+          {/* Per-Reseller Payout Summary Table */}
           <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-            <div className="border-b border-slate-200 px-5 py-4 flex items-center justify-between">
-              <h2 className="text-base font-bold text-slate-900">Reseller Commission Payouts Ledger</h2>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-5 py-4">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">
+                  Reseller Payout Balances ({filteredPayoutSummaries.length})
+                </h2>
+                <p className="text-xs text-slate-500">
+                  One summary row per partner showing Earned, Paid, Balance Left, and 1-tap UPI payout settlement.
+                </p>
+              </div>
+            </div>
+            {filteredPayoutSummaries.length === 0 ? (
+              <div className="p-10 text-center text-sm text-slate-500">
+                No reseller partners match the current filter.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="bg-slate-50 text-xs font-semibold uppercase text-slate-500">
+                    <tr>
+                      <th className="px-4 py-3">Reseller Name</th>
+                      <th className="px-4 py-3">Referral Code</th>
+                      <th className="px-4 py-3">Payout UPI ID</th>
+                      <th className="px-4 py-3 text-right">Active Paid Retailers</th>
+                      <th className="px-4 py-3 text-right">Total Earned (₹)</th>
+                      <th className="px-4 py-3 text-right">Total Paid (₹)</th>
+                      <th className="px-4 py-3 text-right">Balance Left (₹)</th>
+                      <th className="px-4 py-3 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredPayoutSummaries.map((row) => {
+                      const copyKey = `summary:${row.resellerUid}`;
+                      const isCopied = copiedUpiKey === copyKey;
+                      const hasPending = row.pendingCommissions.length > 0;
+                      return (
+                        <tr key={row.resellerUid} className={hasPending ? 'bg-amber-50/20' : undefined}>
+                          <td className="px-4 py-3">
+                            <div className="font-semibold text-slate-900">{row.resellerName}</div>
+                            <div className="text-xs text-slate-500">
+                              {row.phone || row.email || '—'}
+                              {row.city ? ` · ${row.city}` : ''}
+                            </div>
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3">
+                            <span className="inline-flex rounded-md bg-emerald-50 px-2 py-0.5 font-mono text-xs font-bold text-emerald-800">
+                              {row.referralCode || '—'}
+                            </span>
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3">
+                            {row.upiId ? (
+                              <div className="inline-flex items-center gap-1.5">
+                                <span className="font-mono text-xs text-slate-800">{row.upiId}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopyUpi(row.upiId, copyKey)}
+                                  title="Copy Payout UPI ID"
+                                  className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 hover:border-emerald-300 hover:text-emerald-700"
+                                >
+                                  {isCopied ? (
+                                    <Check className="h-3.5 w-3.5 text-emerald-600" />
+                                  ) : (
+                                    <Copy className="h-3.5 w-3.5" />
+                                  )}
+                                </button>
+                              </div>
+                            ) : (
+                              <span className="text-xs italic text-slate-400">Not set</span>
+                            )}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 text-right">
+                            <div className="font-mono font-bold text-slate-900">
+                              {row.activePaidRetailers}
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              of {row.totalRetailers} referred
+                            </div>
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 text-right font-mono font-bold text-slate-900">
+                            {formatINR(row.totalEarned)}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 text-right font-mono font-semibold text-emerald-700">
+                            {formatINR(row.totalPaid)}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 text-right">
+                            <div
+                              className={`font-mono font-extrabold ${
+                                row.balanceLeft > 0 ? 'text-amber-700' : 'text-slate-400'
+                              }`}
+                            >
+                              {formatINR(row.balanceLeft)}
+                            </div>
+                            {row.pendingCount > 0 && (
+                              <div className="text-[10px] font-semibold text-amber-700">
+                                {row.pendingCount} pending
+                              </div>
+                            )}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 text-right">
+                            {hasPending ? (
+                              <button
+                                type="button"
+                                onClick={() => openBatchPayoutModal(row)}
+                                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800"
+                              >
+                                <Wallet className="h-3.5 w-3.5" />
+                                Pay Balance / Mark Paid
+                              </button>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-700">
+                                <CheckCircle2 className="h-3 w-3" />
+                                Settled
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* Commission Payout Audit Ledger */}
+          <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-5 py-4">
+              <h2 className="text-base font-bold text-slate-900">
+                Commission Audit Ledger ({filteredAuditCommissions.length})
+              </h2>
               <span className="text-xs font-semibold text-slate-500">
-                {pendingPayoutsCount} pending · {commissions.length} total
+                Showing {payoutFilter === 'all' ? 'all entries' : payoutFilter === 'pending' ? 'pending payouts' : 'paid payouts'}
               </span>
             </div>
-            {commissions.length === 0 ? (
+            {filteredAuditCommissions.length === 0 ? (
               <div className="p-10 text-center text-sm text-slate-500">
-                No reseller commissions generated yet.
+                No commission entries match the current filter.
               </div>
             ) : (
               <div className="overflow-x-auto">
@@ -794,28 +1263,59 @@ export function SubscriptionsResellersTab({
                   <thead className="bg-slate-50 text-xs font-semibold uppercase text-slate-500">
                     <tr>
                       <th className="px-4 py-3">Date</th>
-                      <th className="px-4 py-3">Reseller / UPI</th>
-                      <th className="px-4 py-3">Shop</th>
+                      <th className="px-4 py-3">Reseller / Code / UPI</th>
+                      <th className="px-4 py-3">Retailer Shop</th>
+                      <th className="px-4 py-3">Tier</th>
                       <th className="px-4 py-3 text-right">Commission</th>
                       <th className="px-4 py-3">Status</th>
-                      <th className="px-4 py-3">Payout UTR</th>
+                      <th className="px-4 py-3">Paid Date &amp; UPI Ref / UTR</th>
                       <th className="px-4 py-3 text-right">Action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {commissions.map((c) => {
+                    {filteredAuditCommissions.map((c) => {
                       const liveReseller = resellerMap.get(c.resellerUid);
                       const payoutUpi = liveReseller?.upiId || c.resellerUpiId;
+                      const resellerCode = liveReseller?.referralCode || c.resellerCode;
+                      const shopLabel = c.retailerShopName || c.shopName;
+                      const appliedPct = c.commissionPercentApplied ?? c.commissionPercent;
+                      const isRenewal = c.commissionType === 'renewal';
+                      const summaryRow = resellerSummaryByUid.get(c.resellerUid);
                       return (
                         <tr key={c.id}>
                           <td className="whitespace-nowrap px-4 py-3 text-xs text-slate-600">
                             {formatDateTime(c.createdAtMs)}
                           </td>
                           <td className="px-4 py-3">
-                            <div className="font-semibold text-slate-900">{c.resellerName}</div>
-                            <div className="font-mono text-xs text-slate-500">{payoutUpi || 'No UPI ID'}</div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-semibold text-slate-900">{c.resellerName}</span>
+                              {resellerCode && (
+                                <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-700">
+                                  {resellerCode}
+                                </span>
+                              )}
+                            </div>
+                            <div className="font-mono text-xs text-slate-500">
+                              {payoutUpi || 'No UPI ID'}
+                            </div>
                           </td>
-                          <td className="px-4 py-3 text-xs text-slate-700">{c.shopName}</td>
+                          <td className="px-4 py-3">
+                            <div className="font-medium text-slate-900">{shopLabel}</div>
+                            <div className="text-[11px] capitalize text-slate-500">
+                              {c.planType} · Net {formatINR(c.netSubscriptionAmount ?? c.retailAmountPaid)}
+                            </div>
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3">
+                            <span
+                              className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                                isRenewal
+                                  ? 'bg-indigo-100 text-indigo-800'
+                                  : 'bg-emerald-100 text-emerald-800'
+                              }`}
+                            >
+                              {isRenewal ? `Renewal ${appliedPct}%` : `First Sale ${appliedPct}%`}
+                            </span>
+                          </td>
                           <td className="whitespace-nowrap px-4 py-3 text-right font-mono font-bold text-emerald-700">
                             {formatINR(c.commissionAmount)}
                           </td>
@@ -830,24 +1330,34 @@ export function SubscriptionsResellersTab({
                               {c.payoutStatus}
                             </span>
                           </td>
-                          <td className="px-4 py-3 font-mono text-xs text-slate-600">
-                            {c.payoutUtr || '—'}
+                          <td className="px-4 py-3 text-xs text-slate-600">
+                            {c.payoutStatus === 'paid' ? (
+                              <div className="space-y-0.5">
+                                {c.paidAtMs ? (
+                                  <div className="font-medium text-slate-800">
+                                    {formatDateTime(c.paidAtMs)}
+                                  </div>
+                                ) : null}
+                                <div className="font-mono text-[11px] text-emerald-800">
+                                  UTR: {c.payoutUtr || '—'}
+                                </div>
+                                {c.payoutNote && (
+                                  <div className="text-[11px] text-slate-500">{c.payoutNote}</div>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-slate-400">Awaiting UPI transfer</span>
+                            )}
                           </td>
                           <td className="whitespace-nowrap px-4 py-3 text-right">
-                            {c.payoutStatus === 'pending' ? (
+                            {c.payoutStatus === 'pending' && summaryRow ? (
                               <button
                                 type="button"
-                                onClick={() =>
-                                  setPayoutModal({
-                                    commission: c,
-                                    upiId: payoutUpi || '',
-                                    utr: '',
-                                  })
-                                }
-                                className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800"
+                                onClick={() => openBatchPayoutModal(summaryRow, [c.id])}
+                                className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
                               >
                                 <Wallet className="h-3.5 w-3.5" />
-                                Pay via UPI
+                                Mark Paid
                               </button>
                             ) : (
                               <span className="text-xs text-slate-400">Paid</span>
@@ -861,64 +1371,97 @@ export function SubscriptionsResellersTab({
               </div>
             )}
           </div>
+        </div>
+      )}
 
-          {/* All Resellers Directory */}
-          <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-            <div className="border-b border-slate-200 px-5 py-4">
-              <h2 className="text-base font-bold text-slate-900">
-                Registered Reseller Partners ({resellers.length})
-              </h2>
+      {/* Sub-Tab 4: Reseller Partners Directory */}
+      {subTab === 'resellers' && (
+        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-5 py-4">
+            <h2 className="text-base font-bold text-slate-900">
+              Registered Reseller Partners ({resellers.length})
+            </h2>
+            <button
+              type="button"
+              onClick={() => setSubTab('payouts')}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+            >
+              <Wallet className="h-3.5 w-3.5" />
+              Open Reseller Payouts
+            </button>
+          </div>
+          {resellers.length === 0 ? (
+            <div className="p-10 text-center text-sm text-slate-500">
+              No reseller partners have registered yet.
             </div>
-            {resellers.length === 0 ? (
-              <div className="p-10 text-center text-sm text-slate-500">
-                No reseller partners have registered yet.
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                  <thead className="bg-slate-50 text-xs font-semibold uppercase text-slate-500">
-                    <tr>
-                      <th className="px-4 py-3">Partner</th>
-                      <th className="px-4 py-3">Code</th>
-                      <th className="px-4 py-3">Payout UPI</th>
-                      <th className="px-4 py-3 text-right">Shops</th>
-                      <th className="px-4 py-3 text-right">Earned / Pending</th>
-                      <th className="px-4 py-3">Status</th>
-                      <th className="px-4 py-3 text-right">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {resellers.map((r) => {
-                      const st = resellerStats.get(r.uid) ?? { retailers: 0, earned: 0, pending: 0, paid: 0 };
-                      return (
-                        <tr key={r.uid}>
-                          <td className="px-4 py-3">
-                            <div className="font-semibold text-slate-900">{r.fullName || r.shopName}</div>
-                            <div className="text-xs text-slate-500">{r.phone || r.email} · {r.city || '—'}</div>
-                          </td>
-                          <td className="px-4 py-3 font-mono text-xs font-bold text-emerald-700">
-                            {r.referralCode || '—'}
-                          </td>
-                          <td className="px-4 py-3 font-mono text-xs text-slate-700">
-                            {r.upiId || '—'}
-                          </td>
-                          <td className="px-4 py-3 text-right font-semibold">{st.retailers}</td>
-                          <td className="px-4 py-3 text-right font-mono text-xs">
-                            <div className="font-bold text-slate-900">{formatINR(st.earned)}</div>
-                            <div className="text-amber-700">Pending: {formatINR(st.pending)}</div>
-                          </td>
-                          <td className="px-4 py-3">
-                            <span
-                              className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-bold capitalize ${
-                                r.resellerStatus === 'suspended'
-                                  ? 'bg-rose-100 text-rose-800'
-                                  : 'bg-emerald-100 text-emerald-800'
-                              }`}
-                            >
-                              {r.resellerStatus || 'active'}
-                            </span>
-                          </td>
-                          <td className="px-4 py-3 text-right">
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="bg-slate-50 text-xs font-semibold uppercase text-slate-500">
+                  <tr>
+                    <th className="px-4 py-3">Partner</th>
+                    <th className="px-4 py-3">Code</th>
+                    <th className="px-4 py-3">Payout UPI</th>
+                    <th className="px-4 py-3 text-right">Active / Total Shops</th>
+                    <th className="px-4 py-3 text-right">Earned / Paid / Left</th>
+                    <th className="px-4 py-3">Status</th>
+                    <th className="px-4 py-3 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {resellers.map((r) => {
+                    const summary = resellerSummaryByUid.get(r.uid);
+                    const totalRetailers = summary?.totalRetailers ?? 0;
+                    const activePaid = summary?.activePaidRetailers ?? 0;
+                    const earned = summary?.totalEarned ?? 0;
+                    const paid = summary?.totalPaid ?? 0;
+                    const left = summary?.balanceLeft ?? 0;
+                    return (
+                      <tr key={r.uid}>
+                        <td className="px-4 py-3">
+                          <div className="font-semibold text-slate-900">{r.fullName || r.shopName}</div>
+                          <div className="text-xs text-slate-500">{r.phone || r.email} · {r.city || '—'}</div>
+                        </td>
+                        <td className="px-4 py-3 font-mono text-xs font-bold text-emerald-700">
+                          {r.referralCode || '—'}
+                        </td>
+                        <td className="px-4 py-3 font-mono text-xs text-slate-700">
+                          {r.upiId || '—'}
+                        </td>
+                        <td className="px-4 py-3 text-right font-semibold">
+                          <span className="text-emerald-700">{activePaid}</span>
+                          <span className="text-slate-400"> / {totalRetailers}</span>
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono text-xs">
+                          <div className="font-bold text-slate-900">{formatINR(earned)}</div>
+                          <div className="text-emerald-700">Paid: {formatINR(paid)}</div>
+                          <div className={left > 0 ? 'font-semibold text-amber-700' : 'text-slate-400'}>
+                            Left: {formatINR(left)}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <span
+                            className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-bold capitalize ${
+                              r.resellerStatus === 'suspended'
+                                ? 'bg-rose-100 text-rose-800'
+                                : 'bg-emerald-100 text-emerald-800'
+                            }`}
+                          >
+                            {r.resellerStatus || 'active'}
+                          </span>
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3 text-right">
+                          <div className="inline-flex items-center gap-2">
+                            {summary && summary.pendingCommissions.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => openBatchPayoutModal(summary)}
+                                className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800"
+                              >
+                                <Wallet className="h-3.5 w-3.5" />
+                                Pay
+                              </button>
+                            )}
                             <button
                               type="button"
                               disabled={busyId === r.uid}
@@ -927,15 +1470,15 @@ export function SubscriptionsResellersTab({
                             >
                               {r.resellerStatus === 'suspended' ? 'Activate' : 'Suspend'}
                             </button>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 
@@ -981,68 +1524,230 @@ export function SubscriptionsResellersTab({
         </div>
       )}
 
-      {/* Pay via UPI Modal */}
-      {payoutModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-900">
-                Pay Reseller Commission
-              </h3>
-              <button type="button" onClick={() => setPayoutModal(null)} className="text-slate-400 hover:text-slate-700">
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <UpiQrCode
-              upiId={payoutModal.upiId}
-              payeeName={payoutModal.commission.resellerName}
-              amount={payoutModal.commission.commissionAmount}
-              note={`QuickBill Commission - ${payoutModal.commission.shopName}`}
-              compact
-            />
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">
-                Reseller Payout UPI ID
-              </label>
-              <input
-                type="text"
-                value={payoutModal.upiId}
-                onChange={(e) => setPayoutModal((p) => (p ? { ...p, upiId: e.target.value } : p))}
-                className="h-9 w-full rounded-lg border border-slate-300 px-3 font-mono text-xs outline-none focus:border-emerald-700"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">
-                Payout UTR / Transaction Reference *
-              </label>
-              <input
-                type="text"
-                value={payoutModal.utr}
-                onChange={(e) => setPayoutModal((p) => (p ? { ...p, utr: e.target.value } : p))}
-                placeholder="Enter UTR after sending payout"
-                className="h-9 w-full rounded-lg border border-slate-300 px-3 font-mono text-xs outline-none focus:border-emerald-700"
-              />
-            </div>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setPayoutModal(null)}
-                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={busyId === payoutModal.commission.id}
-                onClick={handleMarkPayoutPaid}
-                className="rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800"
-              >
-                Mark Paid
-              </button>
+      {/* Pay Balance / Mark Paid Modal (Batch or Single Commission) */}
+      {batchPayoutModal && (() => {
+        const { summary, selectedIds, upiId, paidAmount, utr, note } = batchPayoutModal;
+        const selectedSet = new Set(selectedIds);
+        const selectedSum = round2(
+          summary.pendingCommissions
+            .filter((c) => selectedSet.has(c.id))
+            .reduce((acc, c) => acc + c.commissionAmount, 0),
+        );
+        const qrAmount = Number(paidAmount) > 0 ? Number(paidAmount) : selectedSum;
+        const allSelected =
+          summary.pendingCommissions.length > 0 &&
+          selectedIds.length === summary.pendingCommissions.length;
+        const isSaving = busyId === `payout:${summary.resellerUid}`;
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+            <div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-6 shadow-xl space-y-5">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    Pay Balance / Mark Paid — {summary.resellerName}
+                  </h3>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    Code:{' '}
+                    <span className="font-mono font-bold text-emerald-700">
+                      {summary.referralCode || '—'}
+                    </span>{' '}
+                    · Total Balance Left:{' '}
+                    <span className="font-mono font-bold text-amber-700">
+                      {formatINR(summary.balanceLeft)}
+                    </span>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setBatchPayoutModal(null)}
+                  className="text-slate-400 hover:text-slate-700"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 gap-5 md:grid-cols-12">
+                {/* Pending Commission Selection */}
+                <div className="space-y-2.5 md:col-span-7">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                      Pending Commission Rows ({selectedIds.length}/{summary.pendingCommissions.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectAllBatchPending(!allSelected)}
+                      className="text-xs font-semibold text-emerald-700 hover:underline"
+                    >
+                      {allSelected ? 'Clear Selection' : 'Select All Pending'}
+                    </button>
+                  </div>
+                  <div className="max-h-60 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200">
+                    {summary.pendingCommissions.map((c) => {
+                      const checked = selectedSet.has(c.id);
+                      const isRenewal = c.commissionType === 'renewal';
+                      const pct = c.commissionPercentApplied ?? c.commissionPercent;
+                      return (
+                        <label
+                          key={c.id}
+                          className={`flex cursor-pointer items-center justify-between gap-3 px-3 py-2.5 text-xs transition ${
+                            checked ? 'bg-emerald-50/70' : 'hover:bg-slate-50'
+                          }`}
+                        >
+                          <div className="flex items-start gap-2.5">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => handleToggleBatchCommissionId(c.id)}
+                              className="mt-0.5 h-4 w-4 accent-emerald-700"
+                            />
+                            <div>
+                              <div className="font-semibold text-slate-900">
+                                {c.retailerShopName || c.shopName}
+                              </div>
+                              <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                                <span>{formatDateTime(c.createdAtMs)}</span>
+                                <span
+                                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                                    isRenewal
+                                      ? 'bg-indigo-100 text-indigo-800'
+                                      : 'bg-emerald-100 text-emerald-800'
+                                  }`}
+                                >
+                                  {isRenewal ? `Renewal ${pct}%` : `First Sale ${pct}%`}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                          <span className="shrink-0 font-mono font-bold text-emerald-700">
+                            {formatINR(c.commissionAmount)}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                  <div className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 text-xs">
+                    <span className="font-semibold text-slate-600">Selected Commission Sum</span>
+                    <span className="font-mono text-sm font-extrabold text-slate-900">
+                      {formatINR(selectedSum)}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Live UPI QR */}
+                <div className="flex flex-col justify-between gap-3 md:col-span-5">
+                  <UpiQrCode
+                    upiId={upiId}
+                    payeeName={summary.resellerName}
+                    amount={qrAmount}
+                    note={`QuickBill Payout - ${summary.referralCode || summary.resellerName}`}
+                    compact
+                  />
+                </div>
+              </div>
+
+              {/* Payout Form Inputs */}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    Reseller Payout UPI ID
+                  </label>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={upiId}
+                      onChange={(e) =>
+                        setBatchPayoutModal((p) => (p ? { ...p, upiId: e.target.value } : p))
+                      }
+                      placeholder="partner@upi"
+                      className="h-9 w-full rounded-lg border border-slate-300 px-3 font-mono text-xs outline-none focus:border-emerald-700"
+                    />
+                    {upiId.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => handleCopyUpi(upiId, 'modal:upi')}
+                        title="Copy UPI ID"
+                        className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-300 bg-slate-50 text-slate-600 hover:bg-slate-100"
+                      >
+                        {copiedUpiKey === 'modal:upi' ? (
+                          <Check className="h-4 w-4 text-emerald-600" />
+                        ) : (
+                          <Copy className="h-4 w-4" />
+                        )}
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    Paid Amount (₹) *
+                  </label>
+                  <input
+                    type="number"
+                    min={0.01}
+                    step="0.01"
+                    value={paidAmount}
+                    onChange={(e) =>
+                      setBatchPayoutModal((p) => (p ? { ...p, paidAmount: e.target.value } : p))
+                    }
+                    className="h-9 w-full rounded-lg border border-slate-300 px-3 font-mono text-xs font-bold outline-none focus:border-emerald-700"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    UTR / UPI Reference No. *
+                  </label>
+                  <input
+                    type="text"
+                    value={utr}
+                    onChange={(e) =>
+                      setBatchPayoutModal((p) => (p ? { ...p, utr: e.target.value } : p))
+                    }
+                    placeholder="e.g. 412345678901"
+                    className="h-9 w-full rounded-lg border border-slate-300 px-3 font-mono text-xs outline-none focus:border-emerald-700"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    Note (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={300}
+                    value={note}
+                    onChange={(e) =>
+                      setBatchPayoutModal((p) => (p ? { ...p, note: e.target.value } : p))
+                    }
+                    placeholder="e.g. Weekly UPI settlement"
+                    className="h-9 w-full rounded-lg border border-slate-300 px-3 text-xs outline-none focus:border-emerald-700"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 pt-3">
+                <button
+                  type="button"
+                  onClick={() => setBatchPayoutModal(null)}
+                  className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={isSaving || selectedIds.length === 0}
+                  onClick={handleConfirmBatchPayout}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  {isSaving
+                    ? 'Marking Paid...'
+                    : `Confirm Paid (${selectedIds.length} ${selectedIds.length === 1 ? 'row' : 'rows'})`}
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Edit Retailer Subscription Modal */}
       {editRetailer && (

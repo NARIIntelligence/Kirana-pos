@@ -75,7 +75,11 @@
         "referredByCode": {
           "type": "string",
           "maxLength": 24,
-          "description": "Referral code entered during retailer sign-up."
+          "description": "Referral code entered during retailer sign-up or one-time fallback link."
+        },
+        "referredAtMs": {
+          "type": "number",
+          "description": "Unix timestamp in milliseconds when the retailer was linked to a reseller partner."
         },
         "subscriptionStatus": {
           "type": "string",
@@ -599,7 +603,8 @@
       "properties": {
         "monthlyPrice": { "type": "number", "description": "Monthly retailer fee in INR." },
         "yearlyDiscountPercent": { "type": "number", "description": "Yearly discount percentage (0-90)." },
-        "resellerCommissionPercent": { "type": "number", "description": "Reseller commission percentage (0-80)." },
+        "resellerCommissionPercent": { "type": "number", "description": "First-sale reseller commission percentage on net ex-GST software subscriptions (0-80, default 60)." },
+        "resellerRenewalCommissionPercent": { "type": "number", "description": "Ongoing renewal reseller commission percentage on net ex-GST software subscriptions (0-80, default 50)." },
         "companyUpiId": { "type": "string", "maxLength": 100, "description": "Company receiving UPI ID." },
         "companyUpiName": { "type": "string", "maxLength": 80, "description": "Payee display name for UPI QR." },
         "enforcePaywall": { "type": "boolean", "description": "Enforce subscription check before POS access." },
@@ -657,7 +662,9 @@
         "payerUpiId": { "type": "string", "maxLength": 100 },
         "referredByResellerUid": { "type": "string", "maxLength": 128 },
         "referredByCode": { "type": "string", "maxLength": 24 },
+        "commissionType": { "type": "string", "enum": ["first_sale", "renewal"] },
         "commissionPercent": { "type": "number" },
+        "commissionPercentApplied": { "type": "number" },
         "commissionAmount": { "type": "number" },
         "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
         "adminNote": { "type": "string", "maxLength": 300 },
@@ -673,19 +680,29 @@
       "type": "object",
       "properties": {
         "resellerUid": { "type": "string", "maxLength": 128 },
+        "resellerCode": { "type": "string", "maxLength": 24 },
         "resellerName": { "type": "string", "maxLength": 120 },
         "resellerUpiId": { "type": "string", "maxLength": 100 },
         "retailerUid": { "type": "string", "maxLength": 128 },
         "shopName": { "type": "string", "maxLength": 120 },
+        "retailerShopName": { "type": "string", "maxLength": 120 },
         "paymentId": { "type": "string", "maxLength": 128 },
         "planType": { "type": "string", "enum": ["monthly", "yearly"] },
         "retailAmountPaid": { "type": "number" },
+        "netSubscriptionAmount": { "type": "number" },
+        "commissionType": { "type": "string", "enum": ["first_sale", "renewal"] },
         "commissionPercent": { "type": "number" },
+        "commissionPercentApplied": { "type": "number" },
         "commissionAmount": { "type": "number" },
         "payoutStatus": { "type": "string", "enum": ["pending", "paid"] },
         "payoutUtr": { "type": "string", "maxLength": 40 },
+        "payoutNote": { "type": "string", "maxLength": 300 },
+        "payoutBatchAmount": { "type": "number" },
+        "paidBy": { "type": "string", "maxLength": 254 },
         "paidAt": { "type": "string", "format": "date-time" },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "paidAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "createdAtMs": { "type": "number" }
       },
       "required": ["resellerUid", "resellerName", "resellerUpiId", "retailerUid", "shopName", "paymentId", "planType", "retailAmountPaid", "commissionPercent", "commissionAmount", "payoutStatus", "createdAt"]
     },

@@ -9,7 +9,7 @@ import {
   stripResellerCmsForCompare,
 } from '../utils/resellerCmsDefaults';
 
-const STORAGE_KEY = 'quickbill_reseller_cms_cfg';
+const STORAGE_KEY = 'quickbill_reseller_cms_cfg_v3';
 
 interface CachedEntry {
   config: Omit<ResellerCmsConfig, 'updatedAt' | 'updatedBy'>;

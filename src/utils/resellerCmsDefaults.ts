@@ -11,16 +11,16 @@ import { clampUtf8 } from './landingDefaults';
 export const DEFAULT_RESELLER_CMS_CONFIG: ResellerCmsConfig = {
   hero: {
     badge: 'QuickBill Partner Program · Direct UPI Payouts',
-    headline: 'Earn 30% Commission on Every Retailer You Onboard.',
+    headline: 'Earn 60% on First Sale · 50% Ongoing on Every Renewal.',
     subheadline:
-      'Help Kirana, Cosmetics, FMCG, and general store owners switch to fast barcode POS billing. Share your unique referral link and get paid directly to your UPI ID when their subscription activates.',
+      'Help Kirana, Cosmetics, FMCG, and general store owners switch to fast barcode POS billing. Share your unique referral link and earn 60% on their first paid software subscription and 50% ongoing on every renewal (strictly on net ex-GST software revenue; excludes GST & hardware kits).',
     primaryCta: 'Join as Reseller Partner',
     secondaryCta: 'Reseller Login',
   },
   calculator: {
     heading: 'See what you can earn.',
     subtext:
-      'Pick your team size, adjust the slider. Estimates are calculated directly from live subscription and commission rates.',
+      'Pick your team size, adjust the slider. Estimates show both first-sale (60%) and ongoing renewal (50%) earnings strictly on net ex-GST software subscription revenue.',
     sliderLabel: 'Retailers onboarded per month',
     teamPresets: [
       { id: 'solo', label: 'Just me', min: 1, max: 50, defaultValue: 10 },
@@ -36,9 +36,9 @@ export const DEFAULT_RESELLER_CMS_CONFIG: ResellerCmsConfig = {
     items: [
       {
         id: 'ben-1',
-        title: 'Direct UPI Commission Payouts',
+        title: '60% First Sale · 50% Ongoing Renewals',
         description:
-          'Every approved payment from a retailer using your referral link automatically logs your commission in your live ledger for fast UPI settlement.',
+          'Earn 60% on every retailer’s first verified paid software subscription and 50% ongoing on every subsequent renewal—logged live on net ex-GST software revenue for fast UPI settlement.',
       },
       {
         id: 'ben-2',
@@ -80,7 +80,7 @@ export const DEFAULT_RESELLER_CMS_CONFIG: ResellerCmsConfig = {
         id: 'rstep-3',
         title: 'Receive Commission to Your UPI',
         description:
-          'Once Super Admin verifies the shop’s payment, your commission is credited to your ledger and settled directly to your payout UPI ID with a UTR receipt.',
+          'Once Super Admin verifies the shop’s active software payment, your 60% first-sale or 50% renewal commission (net ex-GST) unlocks in your ledger and settles directly to your UPI ID with a UTR receipt.',
       },
     ],
   },
@@ -102,9 +102,9 @@ export const DEFAULT_RESELLER_CMS_CONFIG: ResellerCmsConfig = {
       },
       {
         id: 'faq-2',
-        question: 'When does my commission appear in my ledger?',
+        question: 'How does the 60% first-sale and 50% renewal commission work?',
         answer:
-          'As soon as the Super Admin verifies and approves a referred retailer’s UPI subscription payment, your commission entry is created automatically.',
+          'You earn 60% on a referred retailer’s first approved software subscription payment and 50% ongoing on every subsequent renewal. All commissions are calculated strictly on net ex-GST software revenue (never on GST or gross hardware kit prices) and unlock once active billing is verified.',
       },
       {
         id: 'faq-3',

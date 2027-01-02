@@ -1,11 +1,11 @@
 import { collection, onSnapshot, query, where } from 'firebase/firestore';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, CloudUpload, Lock, LogOut, RefreshCw } from 'lucide-react';
 import { useSubscriptionConfig } from '../../hooks/useSubscriptionConfig';
 import { useLanguage } from '../../i18n/LanguageContext';
 import type { TranslationKey } from '../../i18n/translations';
 import { db } from '../../lib/firebase';
-import { mapSubscriptionPaymentDoc } from '../../lib/firestoreOps';
+import { type LinkedReferralResult, mapSubscriptionPaymentDoc } from '../../lib/firestoreOps';
 import {
   CustomProduct,
   MergedProduct,
@@ -22,15 +22,29 @@ import {
   formatShortDate,
 } from '../../utils/subscription';
 import { LanguageToggle } from '../LanguageToggle';
+import { TabSkeleton } from '../PageSkeleton';
 import { PWAInstallButton } from '../PWAInstallButton';
 import { ThermalReceipt } from '../ThermalReceipt';
-import { LooseInventoryTab } from './LooseInventoryTab';
-import { MyInventoryTab } from './MyInventoryTab';
 import { PosBillingTab } from './PosBillingTab';
-import { ProfileTab } from './ProfileTab';
-import { SalesBillsTab } from './SalesBillsTab';
-import { SubscriptionTab } from './SubscriptionTab';
-import { WholesaleBillsTab } from './WholesaleBillsTab';
+
+const LooseInventoryTab = lazy(() =>
+  import('./LooseInventoryTab').then((m) => ({ default: m.LooseInventoryTab })),
+);
+const MyInventoryTab = lazy(() =>
+  import('./MyInventoryTab').then((m) => ({ default: m.MyInventoryTab })),
+);
+const ProfileTab = lazy(() =>
+  import('./ProfileTab').then((m) => ({ default: m.ProfileTab })),
+);
+const SalesBillsTab = lazy(() =>
+  import('./SalesBillsTab').then((m) => ({ default: m.SalesBillsTab })),
+);
+const SubscriptionTab = lazy(() =>
+  import('./SubscriptionTab').then((m) => ({ default: m.SubscriptionTab })),
+);
+const WholesaleBillsTab = lazy(() =>
+  import('./WholesaleBillsTab').then((m) => ({ default: m.WholesaleBillsTab })),
+);
 
 type RetailerTab =
   | 'pos'
@@ -43,6 +57,7 @@ type RetailerTab =
 
 interface RetailerDashboardProps {
   profile: UserProfile;
+  authVerified?: boolean;
   mergedMap: Map<string, MergedProduct>;
   salesBills: SalesBill[];
   wholesaleBills: WholesaleBill[];
@@ -61,6 +76,7 @@ interface RetailerDashboardProps {
   onOptimisticWholesaleSave: (savedBill: WholesaleBill, previousBill: WholesaleBill | null) => void;
   onOptimisticWholesaleDelete: (bill: WholesaleBill) => void;
   onSaveProfile: (input: RetailerProfileInput) => Promise<RetailerProfileInput>;
+  onLinkReferralCode: (referralCode: string) => Promise<LinkedReferralResult>;
   onLogout: () => Promise<void>;
   onNotify: (kind: 'success' | 'error', text: string) => void;
 }
@@ -77,6 +93,7 @@ const TABS: { id: RetailerTab; labelKey: TranslationKey; requiresActive?: boolea
 
 export function RetailerDashboard({
   profile,
+  authVerified = true,
   mergedMap,
   salesBills,
   wholesaleBills,
@@ -95,6 +112,7 @@ export function RetailerDashboard({
   onOptimisticWholesaleSave,
   onOptimisticWholesaleDelete,
   onSaveProfile,
+  onLinkReferralCode,
   onLogout,
   onNotify,
 }: RetailerDashboardProps) {
@@ -107,6 +125,7 @@ export function RetailerDashboard({
   const [loadingPayments, setLoadingPayments] = useState(true);
 
   useEffect(() => {
+    if (!authVerified) return;
     setLoadingPayments(true);
     const q = query(
       collection(db, 'subscription_payments'),
@@ -126,11 +145,16 @@ export function RetailerDashboard({
       },
     );
     return unsubscribe;
-  }, [profile.uid]);
+  }, [authVerified, profile.uid]);
 
   const hasPendingPayment = useMemo(
     () => payments.some((p) => p.status === 'pending'),
     [payments],
+  );
+
+  const hasApprovedSubscription = useMemo(
+    () => payments.some((p) => p.status === 'approved') || profile.subscriptionStatus === 'active',
+    [payments, profile.subscriptionStatus],
   );
 
   const effectiveState = useMemo(
@@ -356,83 +380,89 @@ export function RetailerDashboard({
             />
           )}
 
-          {currentTab === 'inventory' && (
-            <MyInventoryTab
-              uid={profile.uid}
-              retailerMeta={{
-                shopName: profile.shopName,
-                shopCategory: profile.shopCategory,
-                state: profile.state,
-                city: profile.city,
-                pincode: profile.pincode,
-              }}
-              mergedMap={mergedMap}
-              loading={loadingGlobal || loadingRetailer}
-              onOptimisticOverride={onOptimisticOverride}
-              onOptimisticCustomProduct={onOptimisticCustomProduct}
-              onOptimisticRemoveCustom={onOptimisticRemoveCustom}
-              onNotify={onNotify}
-            />
-          )}
+          <Suspense fallback={<TabSkeleton />}>
+            {currentTab === 'inventory' && (
+              <MyInventoryTab
+                uid={profile.uid}
+                retailerMeta={{
+                  shopName: profile.shopName,
+                  shopCategory: profile.shopCategory,
+                  state: profile.state,
+                  city: profile.city,
+                  pincode: profile.pincode,
+                }}
+                mergedMap={mergedMap}
+                loading={loadingGlobal || loadingRetailer}
+                onOptimisticOverride={onOptimisticOverride}
+                onOptimisticCustomProduct={onOptimisticCustomProduct}
+                onOptimisticRemoveCustom={onOptimisticRemoveCustom}
+                onNotify={onNotify}
+              />
+            )}
 
-          {currentTab === 'loose' && (
-            <LooseInventoryTab
-              uid={profile.uid}
-              mergedMap={mergedMap}
-              loading={loadingGlobal || loadingRetailer}
-              onOptimisticCustomProduct={onOptimisticCustomProduct}
-              onOptimisticRemoveCustom={onOptimisticRemoveCustom}
-              onNotify={onNotify}
-            />
-          )}
+            {currentTab === 'loose' && (
+              <LooseInventoryTab
+                uid={profile.uid}
+                mergedMap={mergedMap}
+                loading={loadingGlobal || loadingRetailer}
+                onOptimisticCustomProduct={onOptimisticCustomProduct}
+                onOptimisticRemoveCustom={onOptimisticRemoveCustom}
+                onNotify={onNotify}
+              />
+            )}
 
-          {currentTab === 'wholesale' && (
-            <WholesaleBillsTab
-              uid={profile.uid}
-              retailerMeta={{
-                shopName: profile.shopName,
-                shopCategory: profile.shopCategory,
-                state: profile.state,
-                city: profile.city,
-                pincode: profile.pincode,
-              }}
-              wholesaleBills={wholesaleBills}
-              mergedMap={mergedMap}
-              loading={loadingRetailer || loadingWholesale}
-              onOptimisticWholesaleSave={onOptimisticWholesaleSave}
-              onOptimisticWholesaleDelete={onOptimisticWholesaleDelete}
-              onNotify={onNotify}
-            />
-          )}
+            {currentTab === 'wholesale' && (
+              <WholesaleBillsTab
+                uid={profile.uid}
+                retailerMeta={{
+                  shopName: profile.shopName,
+                  shopCategory: profile.shopCategory,
+                  state: profile.state,
+                  city: profile.city,
+                  pincode: profile.pincode,
+                }}
+                wholesaleBills={wholesaleBills}
+                mergedMap={mergedMap}
+                loading={loadingRetailer || loadingWholesale}
+                onOptimisticWholesaleSave={onOptimisticWholesaleSave}
+                onOptimisticWholesaleDelete={onOptimisticWholesaleDelete}
+                onNotify={onNotify}
+              />
+            )}
 
-          {currentTab === 'sales_bills' && (
-            <SalesBillsTab
-              uid={profile.uid}
-              profile={profile}
-              salesBills={salesBills}
-              loading={loadingRetailer}
-              onExplicitPrintBill={handleExplicitPrintBill}
-            />
-          )}
+            {currentTab === 'sales_bills' && (
+              <SalesBillsTab
+                uid={profile.uid}
+                profile={profile}
+                salesBills={salesBills}
+                loading={loadingRetailer}
+                onExplicitPrintBill={handleExplicitPrintBill}
+              />
+            )}
 
-          {currentTab === 'subscription' && (
-            <SubscriptionTab
-              profile={profile}
-              subConfig={subConfig}
-              effectiveState={effectiveState}
-              payments={payments}
-              loadingPayments={loadingPayments}
-              onNotify={onNotify}
-            />
-          )}
+            {currentTab === 'subscription' && (
+              <SubscriptionTab
+                profile={profile}
+                subConfig={subConfig}
+                effectiveState={effectiveState}
+                payments={payments}
+                loadingPayments={loadingPayments}
+                hasApprovedSubscription={hasApprovedSubscription}
+                onLinkReferralCode={onLinkReferralCode}
+                onNotify={onNotify}
+              />
+            )}
 
-          {currentTab === 'profile' && (
-            <ProfileTab
-              profile={profile}
-              onSaveProfile={onSaveProfile}
-              onNotify={onNotify}
-            />
-          )}
+            {currentTab === 'profile' && (
+              <ProfileTab
+                profile={profile}
+                hasApprovedSubscription={hasApprovedSubscription}
+                onSaveProfile={onSaveProfile}
+                onLinkReferralCode={onLinkReferralCode}
+                onNotify={onNotify}
+              />
+            )}
+          </Suspense>
         </main>
       </div>
 

@@ -11,7 +11,11 @@ import {
   type PublicCatalogSearchMatch,
   type PublicCatalogSummary,
 } from '../src/utils/publicCatalogSanitizer.ts';
-import { computeYearlyPrice, DEFAULT_SUBSCRIPTION_CONFIG } from '../src/utils/subscription.ts';
+import {
+  computeYearlyPrice,
+  DEFAULT_SUBSCRIPTION_CONFIG,
+  mergeSubscriptionConfig,
+} from '../src/utils/subscription.ts';
 import {
   detectPublicTopics,
   extractPublicSearchKeywords,
@@ -53,6 +57,7 @@ const publicSubConfigCache = new TtlCache<{
   yearlyPrice: number;
   freeTrialDays: number;
   resellerCommissionPercent: number;
+  resellerRenewalCommissionPercent: number;
 }>(PUBLIC_CACHE_TTL_MS);
 
 const rateBuckets = new Map<string, number[]>();
@@ -217,34 +222,19 @@ export async function getPublicSubscriptionPricing() {
   let yearlyDiscountPercent = DEFAULT_SUBSCRIPTION_CONFIG.yearlyDiscountPercent;
   let freeTrialDays = DEFAULT_SUBSCRIPTION_CONFIG.freeTrialDays;
   let resellerCommissionPercent = DEFAULT_SUBSCRIPTION_CONFIG.resellerCommissionPercent;
+  let resellerRenewalCommissionPercent =
+    DEFAULT_SUBSCRIPTION_CONFIG.resellerRenewalCommissionPercent;
 
   try {
     const db = getPublicAdminDb();
     const snap = await db.collection('site_config').doc('subscription_config').get();
     if (snap.exists) {
-      const d = snap.data() ?? {};
-      if (typeof d.monthlyPrice === 'number' && Number.isFinite(d.monthlyPrice) && d.monthlyPrice >= 0) {
-        monthlyPrice = d.monthlyPrice;
-      }
-      if (
-        typeof d.yearlyDiscountPercent === 'number' &&
-        Number.isFinite(d.yearlyDiscountPercent) &&
-        d.yearlyDiscountPercent >= 0 &&
-        d.yearlyDiscountPercent <= 90
-      ) {
-        yearlyDiscountPercent = d.yearlyDiscountPercent;
-      }
-      if (typeof d.freeTrialDays === 'number' && Number.isFinite(d.freeTrialDays) && d.freeTrialDays >= 0) {
-        freeTrialDays = d.freeTrialDays;
-      }
-      if (
-        typeof d.resellerCommissionPercent === 'number' &&
-        Number.isFinite(d.resellerCommissionPercent) &&
-        d.resellerCommissionPercent >= 0 &&
-        d.resellerCommissionPercent <= 95
-      ) {
-        resellerCommissionPercent = d.resellerCommissionPercent;
-      }
+      const merged = mergeSubscriptionConfig(snap.data());
+      monthlyPrice = merged.monthlyPrice;
+      yearlyDiscountPercent = merged.yearlyDiscountPercent;
+      freeTrialDays = merged.freeTrialDays;
+      resellerCommissionPercent = merged.resellerCommissionPercent;
+      resellerRenewalCommissionPercent = merged.resellerRenewalCommissionPercent;
     }
   } catch {
     // Use safe defaults when Firestore config is unavailable
@@ -256,6 +246,7 @@ export async function getPublicSubscriptionPricing() {
     yearlyPrice: computeYearlyPrice(monthlyPrice, yearlyDiscountPercent),
     freeTrialDays,
     resellerCommissionPercent,
+    resellerRenewalCommissionPercent,
   };
   publicSubConfigCache.set(pricing);
   return pricing;
@@ -318,8 +309,9 @@ export async function getPublicPlatformInfo(topic: PublicPlatformInfoTopic): Pro
         topic,
         title: 'QuickBill Reseller Partner Program',
         commissionPercent: pricing.resellerCommissionPercent,
+        renewalCommissionPercent: pricing.resellerRenewalCommissionPercent,
         highlights: [
-          `Partners earn ${pricing.resellerCommissionPercent}% commission on referred retailer subscriptions.`,
+          `Partners earn ${pricing.resellerCommissionPercent}% on first sale and ${pricing.resellerRenewalCommissionPercent}% ongoing on every renewal (strictly on net ex-GST software subscriptions).`,
           'Unique referral link and referral code issued automatically upon partner sign-up.',
           'Track referred retailers and commission payouts from the dedicated Reseller Partner Portal.',
         ],

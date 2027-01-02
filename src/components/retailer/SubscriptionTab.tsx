@@ -8,7 +8,7 @@ import {
   ShieldAlert,
   Sparkles,
 } from 'lucide-react';
-import { submitSubscriptionPayment } from '../../lib/firestoreOps';
+import { type LinkedReferralResult, submitSubscriptionPayment } from '../../lib/firestoreOps';
 import type {
   SubscriptionConfig,
   SubscriptionPayment,
@@ -29,6 +29,7 @@ import {
 import { UpiQrCode } from '../UpiQrCode';
 import { YouTubeEmbedCard } from '../YouTubeEmbedCard';
 import { useLanguage } from '../../i18n/LanguageContext';
+import { ReferralCodeCard } from './ReferralCodeCard';
 
 interface SubscriptionTabProps {
   profile: UserProfile;
@@ -36,6 +37,8 @@ interface SubscriptionTabProps {
   effectiveState: EffectiveSubscriptionState;
   payments: SubscriptionPayment[];
   loadingPayments: boolean;
+  hasApprovedSubscription: boolean;
+  onLinkReferralCode: (referralCode: string) => Promise<LinkedReferralResult>;
   onNotify: (kind: 'success' | 'error', text: string) => void;
 }
 
@@ -45,6 +48,8 @@ export function SubscriptionTab({
   effectiveState,
   payments,
   loadingPayments,
+  hasApprovedSubscription,
+  onLinkReferralCode,
   onNotify,
 }: SubscriptionTabProps) {
   const { t } = useLanguage();
@@ -79,6 +84,7 @@ export function SubscriptionTab({
 
     setSubmitting(true);
     try {
+      const isRenewal = payments.some((p) => p.status === 'approved');
       await submitSubscriptionPayment({
         profile,
         planType: selectedPlan,
@@ -87,6 +93,8 @@ export function SubscriptionTab({
         utrNumber,
         payerUpiId,
         commissionPercent: subConfig.resellerCommissionPercent,
+        renewalCommissionPercent: subConfig.resellerRenewalCommissionPercent,
+        isRenewal,
       });
       setUtrNumber('');
       setPayerUpiId('');
@@ -234,6 +242,14 @@ export function SubscriptionTab({
           </p>
         </button>
       </div>
+
+      {/* One-Time Reseller Partner Code Fallback / Locked Partner Badge */}
+      <ReferralCodeCard
+        profile={profile}
+        hasApprovedSubscription={hasApprovedSubscription}
+        onLinkReferralCode={onLinkReferralCode}
+        onNotify={onNotify}
+      />
 
       {/* UPI Checkout & UTR Submission */}
       <div className="grid grid-cols-1 gap-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:grid-cols-12 sm:p-6">

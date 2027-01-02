@@ -10,10 +10,14 @@ import {
   type IndiaPincodeDetail,
 } from '../../utils/pincodeApi';
 import { useLanguage } from '../../i18n/LanguageContext';
+import type { LinkedReferralResult } from '../../lib/firestoreOps';
+import { ReferralCodeCard } from './ReferralCodeCard';
 
 interface ProfileTabProps {
   profile: UserProfile;
+  hasApprovedSubscription: boolean;
   onSaveProfile: (input: RetailerProfileInput) => Promise<RetailerProfileInput>;
+  onLinkReferralCode: (referralCode: string) => Promise<LinkedReferralResult>;
   onNotify: (kind: 'success' | 'error', text: string) => void;
 }
 
@@ -43,7 +47,13 @@ function toFormState(profile: UserProfile): RetailerProfileInput {
   };
 }
 
-export function ProfileTab({ profile, onSaveProfile, onNotify }: ProfileTabProps) {
+export function ProfileTab({
+  profile,
+  hasApprovedSubscription,
+  onSaveProfile,
+  onLinkReferralCode,
+  onNotify,
+}: ProfileTabProps) {
   const { t } = useLanguage();
   const [form, setForm] = useState<RetailerProfileInput>(() => toFormState(profile));
   const [saving, setSaving] = useState(false);
@@ -194,6 +204,13 @@ export function ProfileTab({ profile, onSaveProfile, onNotify }: ProfileTabProps
               </div>
             </div>
           </div>
+
+          <ReferralCodeCard
+            profile={profile}
+            hasApprovedSubscription={hasApprovedSubscription}
+            onLinkReferralCode={onLinkReferralCode}
+            onNotify={onNotify}
+          />
 
           <form
             onSubmit={handleSubmit}

@@ -76,7 +76,15 @@ export function ResellerLandingPage({
 
   const yearlyPrice = computeYearlyPrice(sub.monthlyPrice, sub.yearlyDiscountPercent);
   const monthlyCommission = computeCommissionAmount(sub.monthlyPrice, sub.resellerCommissionPercent);
+  const monthlyRenewalCommission = computeCommissionAmount(
+    sub.monthlyPrice,
+    sub.resellerRenewalCommissionPercent,
+  );
   const yearlyCommission = computeCommissionAmount(yearlyPrice, sub.resellerCommissionPercent);
+  const yearlyRenewalCommission = computeCommissionAmount(
+    yearlyPrice,
+    sub.resellerRenewalCommissionPercent,
+  );
 
   const estimate = useMemo(
     () => computeEarningsEstimate(sliderValue, planType, sub),
@@ -136,7 +144,7 @@ export function ResellerLandingPage({
           <div className="max-w-3xl">
             <div className="inline-flex items-center gap-2 rounded-full border border-emerald-400/30 bg-emerald-500/15 px-3 py-1 text-xs font-semibold text-emerald-200">
               <IndianRupee className="h-3.5 w-3.5" />
-              {cms.hero.badge} · {sub.resellerCommissionPercent}% Commission
+              {cms.hero.badge} · {sub.resellerCommissionPercent}% on first sale · {sub.resellerRenewalCommissionPercent}% ongoing on every renewal
             </div>
             <h1 className="mt-5 text-3xl font-extrabold tracking-tight sm:text-5xl">
               {cms.hero.headline}
@@ -163,25 +171,42 @@ export function ResellerLandingPage({
             </div>
           </div>
 
-          {/* Transparent live commission snapshot strip */}
+          {/* Transparent live 2-tier commission snapshot strip */}
           <div className="mt-10 grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div className="rounded-xl border border-white/15 bg-white/5 p-4 backdrop-blur">
-              <div className="text-xs font-medium text-emerald-200">Commission Rate</div>
-              <div className="mt-1 text-2xl font-extrabold">{sub.resellerCommissionPercent}%</div>
-              <div className="mt-0.5 text-xs text-slate-300">Paid directly to your UPI ID</div>
+              <div className="text-xs font-medium text-emerald-200">2-Tier Commission Rate</div>
+              <div className="mt-1 text-2xl font-extrabold">
+                {sub.resellerCommissionPercent}%{' '}
+                <span className="text-sm font-semibold text-emerald-200">first</span> ·{' '}
+                {sub.resellerRenewalCommissionPercent}%{' '}
+                <span className="text-sm font-semibold text-emerald-200">renewal</span>
+              </div>
+              <div className="mt-0.5 text-xs text-slate-300">
+                {sub.resellerCommissionPercent}% on first sale · {sub.resellerRenewalCommissionPercent}% ongoing on every renewal (net ex-GST)
+              </div>
             </div>
             <div className="rounded-xl border border-white/15 bg-white/5 p-4 backdrop-blur">
               <div className="text-xs font-medium text-emerald-200">Per Monthly Retailer</div>
-              <div className="mt-1 text-2xl font-extrabold">{formatINR(monthlyCommission)}</div>
+              <div className="mt-1 text-2xl font-extrabold">
+                {formatINR(monthlyCommission)}{' '}
+                <span className="text-xs font-semibold text-emerald-200">first</span> ·{' '}
+                {formatINR(monthlyRenewalCommission)}
+                <span className="text-xs font-semibold text-emerald-200">/mo</span>
+              </div>
               <div className="mt-0.5 text-xs text-slate-300">
-                On {formatINR(sub.monthlyPrice, true)}/month plan
+                On {formatINR(sub.monthlyPrice, true)}/mo + GST net software plan
               </div>
             </div>
             <div className="rounded-xl border border-white/15 bg-white/5 p-4 backdrop-blur">
               <div className="text-xs font-medium text-emerald-200">Per Yearly Retailer</div>
-              <div className="mt-1 text-2xl font-extrabold">{formatINR(yearlyCommission)}</div>
+              <div className="mt-1 text-2xl font-extrabold">
+                {formatINR(yearlyCommission)}{' '}
+                <span className="text-xs font-semibold text-emerald-200">first</span> ·{' '}
+                {formatINR(yearlyRenewalCommission)}
+                <span className="text-xs font-semibold text-emerald-200">/yr</span>
+              </div>
               <div className="mt-0.5 text-xs text-slate-300">
-                On {formatINR(yearlyPrice, true)}/year plan ({sub.yearlyDiscountPercent}% off)
+                On {formatINR(yearlyPrice, true)}/yr + GST ({sub.yearlyDiscountPercent}% off)
               </div>
             </div>
           </div>
@@ -290,16 +315,23 @@ export function ResellerLandingPage({
                 </div>
               )}
 
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600">
-                <div className="font-semibold text-slate-800">Transparent Live Formula</div>
-                <div className="mt-1 font-mono text-sm text-slate-900">
-                  {estimate.retailersPerMonth} retailers × {formatINR(estimate.commissionPerRetailer)} (
-                  {estimate.commissionPercent}% of {formatINR(estimate.retailFee, true)}
-                  {planType === 'yearly' ? '/yr' : '/mo'}) ={' '}
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600 space-y-1.5">
+                <div className="font-semibold text-slate-800">Transparent Live 2-Tier Formula (Net Ex-GST Software)</div>
+                <div className="font-mono text-sm text-slate-900">
+                  <span className="font-sans text-xs font-semibold text-emerald-800">First sale ({estimate.commissionPercent}%):</span>{' '}
+                  {estimate.retailersPerMonth} × {formatINR(estimate.commissionPerRetailer)} ={' '}
                   <strong className="text-emerald-700">{formatINR(estimate.monthlyEarnings)}</strong>
                 </div>
-                <p className="mt-1.5 text-[11px] text-slate-500">
-                  Illustrative estimate only based on current live pricing and commission settings. Actual payouts depend on verified retailer subscriptions.
+                <div className="font-mono text-sm text-slate-900">
+                  <span className="font-sans text-xs font-semibold text-indigo-800">Ongoing renewal ({estimate.renewalCommissionPercent}%):</span>{' '}
+                  {estimate.retailersPerMonth} × {formatINR(estimate.renewalCommissionPerRetailer)} ={' '}
+                  <strong className="text-indigo-700">{formatINR(estimate.renewalMonthlyEarnings)}</strong>
+                  <span className="font-sans text-xs text-slate-500">
+                    {' '}({formatINR(estimate.retailFee, true)}{planType === 'yearly' ? '/yr' : '/mo'} net ex-GST)
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  {estimate.commissionPercent}% on first sale · {estimate.renewalCommissionPercent}% ongoing on every renewal. Calculated strictly on net ex-GST software subscription revenue (never on GST or hardware kit prices).
                 </p>
               </div>
             </div>
@@ -309,17 +341,24 @@ export function ResellerLandingPage({
               <div className="flex h-full flex-col justify-between rounded-2xl bg-gradient-to-br from-emerald-600 to-teal-700 p-6 text-white shadow-lg sm:p-8">
                 <div>
                   <div className="text-xs font-bold uppercase tracking-widest text-emerald-100">
-                    You earn approximately
+                    First-sale earnings ({estimate.commissionPercent}%)
                   </div>
                   <div className="mt-3 text-4xl font-black tracking-tight sm:text-5xl">
                     Up to {formatINR(estimate.monthlyEarnings, true)}
                   </div>
-                  <div className="mt-1 text-sm font-medium text-emerald-100">per month</div>
+                  <div className="mt-1 text-sm font-medium text-emerald-100">
+                    per month ({formatINR(estimate.annualEarnings, true)}/yr pace)
+                  </div>
 
                   <div className="mt-6 rounded-xl bg-white/15 p-4 backdrop-blur">
-                    <div className="text-xs font-medium text-emerald-100">Projected yearly total</div>
+                    <div className="text-xs font-medium text-emerald-100">
+                      Ongoing renewal earnings ({estimate.renewalCommissionPercent}% every renewal)
+                    </div>
                     <div className="mt-1 text-2xl font-extrabold">
-                      {formatINR(estimate.annualEarnings, true)} per year
+                      {formatINR(estimate.renewalMonthlyEarnings, true)} / renewal cycle
+                    </div>
+                    <div className="mt-0.5 text-xs text-emerald-100/90">
+                      {formatINR(estimate.renewalAnnualEarnings, true)} per year on renewing cohorts
                     </div>
                   </div>
                 </div>
@@ -473,7 +512,7 @@ export function ResellerLandingPage({
               QuickBill <span className="font-normal text-slate-400">· Partner Program</span>
             </div>
             <div className="mt-1 text-xs text-slate-400">
-              Earn {sub.resellerCommissionPercent}% recurring commission on verified retailer subscriptions.
+              {sub.resellerCommissionPercent}% on first sale · {sub.resellerRenewalCommissionPercent}% ongoing on every renewal on net ex-GST software subscriptions.
             </div>
           </div>
 

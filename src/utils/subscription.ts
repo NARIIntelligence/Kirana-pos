@@ -1,5 +1,9 @@
 import type {
+  CommissionType,
+  ResellerCommission,
+  ResellerStatus,
   SubscriptionConfig,
+  SubscriptionPayment,
   SubscriptionPlan,
   SubscriptionStatus,
   UserProfile,
@@ -7,10 +11,13 @@ import type {
 import { SUBSCRIPTION_LIMITS } from '../types/models';
 import { clampText, round2 } from './format';
 
+export const DEFAULT_GST_PERCENT = 18;
+
 export const DEFAULT_SUBSCRIPTION_CONFIG: SubscriptionConfig = {
   monthlyPrice: 99,
   yearlyDiscountPercent: 10,
-  resellerCommissionPercent: 30,
+  resellerCommissionPercent: 60,
+  resellerRenewalCommissionPercent: 50,
   companyUpiId: '',
   companyUpiName: 'QuickBill POS',
   enforcePaywall: true,
@@ -48,10 +55,128 @@ export function getPlanAmount(planType: SubscriptionPlan, config: SubscriptionCo
   return round2(Math.max(0, Number(config.monthlyPrice) || 0));
 }
 
-export function computeCommissionAmount(amountPaid: number, commissionPercent: number): number {
-  const safeAmount = Number.isFinite(amountPaid) && amountPaid > 0 ? amountPaid : 0;
-  const safePercent = Math.max(0, Math.min(100, Number(commissionPercent) || 0));
-  return round2(safeAmount * (safePercent / 100));
+export interface SoftwareCommissionOptions {
+  /** Set true when the input amount includes GST and needs to be backed out to net ex-GST. */
+  includesGst?: boolean;
+  /** GST rate percentage used when includesGst is true (defaults to 18%). */
+  gstPercent?: number;
+  /** Any gross hardware kit amount bundled in the transaction — always excluded from commission. */
+  hardwareAmount?: number;
+  /** When true, applies renewalCommissionPercent (default 50%) instead of first-sale commissionPercent. */
+  isRenewal?: boolean;
+  /** Override renewal commission rate when isRenewal is true (defaults to 50%). */
+  renewalCommissionPercent?: number;
+}
+
+/**
+ * Resolves the net ex-GST software subscription revenue eligible for reseller commission.
+ * Hardware kit prices and GST are strictly excluded.
+ */
+export function computeNetExGstSoftwareRevenue(
+  amount: number,
+  options?: SoftwareCommissionOptions,
+): number {
+  const safeAmount = Number.isFinite(amount) && amount > 0 ? amount : 0;
+  const safeHardware =
+    options?.hardwareAmount && Number.isFinite(options.hardwareAmount) && options.hardwareAmount > 0
+      ? options.hardwareAmount
+      : 0;
+  const softwarePortion = Math.max(0, safeAmount - safeHardware);
+  if (!options?.includesGst) {
+    return round2(softwarePortion);
+  }
+  const gstPercent =
+    options.gstPercent !== undefined && Number.isFinite(options.gstPercent) && options.gstPercent >= 0
+      ? options.gstPercent
+      : DEFAULT_GST_PERCENT;
+  return round2(softwarePortion / (1 + gstPercent / 100));
+}
+
+export function resolveCommissionType(isRenewal: boolean): CommissionType {
+  return isRenewal ? 'renewal' : 'first_sale';
+}
+
+/**
+ * Checks whether a retailer already has at least one prior approved subscription payment.
+ */
+export function hasPriorApprovedPayment(
+  payments: ReadonlyArray<Pick<SubscriptionPayment, 'id' | 'retailerUid' | 'status'>>,
+  retailerUid: string,
+  excludePaymentId?: string,
+): boolean {
+  if (!retailerUid) return false;
+  return payments.some(
+    (p) =>
+      p.retailerUid === retailerUid &&
+      p.status === 'approved' &&
+      (!excludePaymentId || p.id !== excludePaymentId),
+  );
+}
+
+/**
+ * Calculates reseller commission strictly on net ex-GST software subscription revenue
+ * (never on GST or gross hardware kit prices).
+ * When options.isRenewal is true, uses options.renewalCommissionPercent (default 50%).
+ */
+export function computeCommissionAmount(
+  amountPaid: number,
+  commissionPercent: number,
+  options?: SoftwareCommissionOptions,
+): number {
+  const netSoftwareRevenue = computeNetExGstSoftwareRevenue(amountPaid, options);
+  const rawPercent = options?.isRenewal
+    ? (options.renewalCommissionPercent ?? DEFAULT_SUBSCRIPTION_CONFIG.resellerRenewalCommissionPercent)
+    : commissionPercent;
+  const safePercent = Math.max(0, Math.min(100, Number(rawPercent) || 0));
+  return round2(netSoftwareRevenue * (safePercent / 100));
+}
+
+export interface TieredCommissionResult {
+  commissionType: CommissionType;
+  commissionPercentApplied: number;
+  netSoftwareRevenue: number;
+  commissionAmount: number;
+}
+
+/**
+ * Computes auditable 2-tier reseller commission on net ex-GST software subscription revenue:
+ * - First approved payment (!isRenewal): resellerCommissionPercent (default 60%)
+ * - Every subsequent renewal (isRenewal): resellerRenewalCommissionPercent (default 50%)
+ */
+export function computeTieredResellerCommission(params: {
+  amountPaid: number;
+  isRenewal: boolean;
+  config?: Pick<SubscriptionConfig, 'resellerCommissionPercent' | 'resellerRenewalCommissionPercent'>;
+  firstSaleCommissionPercent?: number;
+  renewalCommissionPercent?: number;
+  includesGst?: boolean;
+  gstPercent?: number;
+  hardwareAmount?: number;
+}): TieredCommissionResult {
+  const commissionType = resolveCommissionType(Boolean(params.isRenewal));
+  const rawRate = params.isRenewal
+    ? (params.renewalCommissionPercent ??
+      params.config?.resellerRenewalCommissionPercent ??
+      DEFAULT_SUBSCRIPTION_CONFIG.resellerRenewalCommissionPercent)
+    : (params.firstSaleCommissionPercent ??
+      params.config?.resellerCommissionPercent ??
+      DEFAULT_SUBSCRIPTION_CONFIG.resellerCommissionPercent);
+  const commissionPercentApplied = Math.max(
+    0,
+    Math.min(SUBSCRIPTION_LIMITS.MAX_COMMISSION, Math.round(Number(rawRate) || 0)),
+  );
+  const netSoftwareRevenue = computeNetExGstSoftwareRevenue(params.amountPaid, {
+    includesGst: params.includesGst,
+    gstPercent: params.gstPercent,
+    hardwareAmount: params.hardwareAmount,
+  });
+  const commissionAmount = round2(netSoftwareRevenue * (commissionPercentApplied / 100));
+  return {
+    commissionType,
+    commissionPercentApplied,
+    netSoftwareRevenue,
+    commissionAmount,
+  };
 }
 
 export interface EarningsEstimate {
@@ -60,14 +185,19 @@ export interface EarningsEstimate {
   retailFee: number;
   commissionPercent: number;
   commissionPerRetailer: number;
+  renewalCommissionPercent: number;
+  renewalCommissionPerRetailer: number;
   monthlyEarnings: number;
+  renewalMonthlyEarnings: number;
   annualEarnings: number;
+  renewalAnnualEarnings: number;
 }
 
 export function computeEarningsEstimate(
   retailersPerMonth: number,
   planType: SubscriptionPlan,
-  config: Pick<SubscriptionConfig, 'monthlyPrice' | 'yearlyDiscountPercent' | 'resellerCommissionPercent'>,
+  config: Pick<SubscriptionConfig, 'monthlyPrice' | 'yearlyDiscountPercent' | 'resellerCommissionPercent'> &
+    Partial<Pick<SubscriptionConfig, 'resellerRenewalCommissionPercent'>>,
 ): EarningsEstimate {
   const count = Math.max(0, Math.round(Number(retailersPerMonth) || 0));
   const fullConfig: SubscriptionConfig = {
@@ -75,34 +205,31 @@ export function computeEarningsEstimate(
     ...config,
   };
   const retailFee = getPlanAmount(planType, fullConfig);
-  const commissionPercent = Math.max(0, Math.min(90, Number(config.resellerCommissionPercent) || 0));
+  const commissionPercent = Math.max(0, Math.min(90, Number(fullConfig.resellerCommissionPercent) || 0));
+  const renewalCommissionPercent = Math.max(
+    0,
+    Math.min(90, Number(fullConfig.resellerRenewalCommissionPercent) || 0),
+  );
   const commissionPerRetailer = computeCommissionAmount(retailFee, commissionPercent);
-
-  if (planType === 'yearly') {
-    // Each cohort of `count` retailers onboarded in a month pays the yearly fee once per year.
-    const monthlyEarnings = round2(count * commissionPerRetailer);
-    const annualEarnings = round2(monthlyEarnings * 12);
-    return {
-      retailersPerMonth: count,
-      planType,
-      retailFee,
-      commissionPercent,
-      commissionPerRetailer,
-      monthlyEarnings,
-      annualEarnings,
-    };
-  }
+  const renewalCommissionPerRetailer = computeCommissionAmount(retailFee, renewalCommissionPercent);
 
   const monthlyEarnings = round2(count * commissionPerRetailer);
+  const renewalMonthlyEarnings = round2(count * renewalCommissionPerRetailer);
   const annualEarnings = round2(monthlyEarnings * 12);
+  const renewalAnnualEarnings = round2(renewalMonthlyEarnings * 12);
+
   return {
     retailersPerMonth: count,
     planType,
     retailFee,
     commissionPercent,
     commissionPerRetailer,
+    renewalCommissionPercent,
+    renewalCommissionPerRetailer,
     monthlyEarnings,
+    renewalMonthlyEarnings,
     annualEarnings,
+    renewalAnnualEarnings,
   };
 }
 
@@ -319,7 +446,24 @@ export function mergeSubscriptionConfig(
   const monthlyPrice = Number(src.monthlyPrice);
   const yearlyDiscountPercent = Number(src.yearlyDiscountPercent);
   const resellerCommissionPercent = Number(src.resellerCommissionPercent);
+  const resellerRenewalCommissionPercent = Number(src.resellerRenewalCommissionPercent);
   const freeTrialDays = Number(src.freeTrialDays);
+
+  const hasExplicitRenewalRate =
+    src.resellerRenewalCommissionPercent !== undefined &&
+    src.resellerRenewalCommissionPercent !== null &&
+    Number.isFinite(resellerRenewalCommissionPercent) &&
+    resellerRenewalCommissionPercent >= 0;
+
+  // Legacy single-tier configs saved before the 2-tier rollout had resellerCommissionPercent: 30
+  // and no resellerRenewalCommissionPercent field. Upgrade those automatically to 60% / 50%,
+  // while honoring any explicit 2-tier config saved by Super Admin verbatim.
+  const resolvedFirstSalePercent =
+    Number.isFinite(resellerCommissionPercent) && resellerCommissionPercent >= 0
+      ? !hasExplicitRenewalRate && Math.round(resellerCommissionPercent) === 30
+        ? DEFAULT_SUBSCRIPTION_CONFIG.resellerCommissionPercent
+        : Math.round(Math.min(SUBSCRIPTION_LIMITS.MAX_COMMISSION, resellerCommissionPercent))
+      : DEFAULT_SUBSCRIPTION_CONFIG.resellerCommissionPercent;
 
   return {
     monthlyPrice:
@@ -330,10 +474,10 @@ export function mergeSubscriptionConfig(
       Number.isFinite(yearlyDiscountPercent) && yearlyDiscountPercent >= 0
         ? Math.round(Math.min(SUBSCRIPTION_LIMITS.MAX_DISCOUNT, yearlyDiscountPercent))
         : DEFAULT_SUBSCRIPTION_CONFIG.yearlyDiscountPercent,
-    resellerCommissionPercent:
-      Number.isFinite(resellerCommissionPercent) && resellerCommissionPercent >= 0
-        ? Math.round(Math.min(SUBSCRIPTION_LIMITS.MAX_COMMISSION, resellerCommissionPercent))
-        : DEFAULT_SUBSCRIPTION_CONFIG.resellerCommissionPercent,
+    resellerCommissionPercent: resolvedFirstSalePercent,
+    resellerRenewalCommissionPercent: hasExplicitRenewalRate
+      ? Math.round(Math.min(SUBSCRIPTION_LIMITS.MAX_COMMISSION, resellerRenewalCommissionPercent))
+      : DEFAULT_SUBSCRIPTION_CONFIG.resellerRenewalCommissionPercent,
     companyUpiId:
       typeof src.companyUpiId === 'string'
         ? clampText(src.companyUpiId, SUBSCRIPTION_LIMITS.UPI_ID_MAX)
@@ -383,7 +527,18 @@ export function validateSubscriptionConfig(
 
   const resellerCommissionPercent = Math.round(Number(config.resellerCommissionPercent));
   if (!Number.isFinite(resellerCommissionPercent) || resellerCommissionPercent < 0 || resellerCommissionPercent > SUBSCRIPTION_LIMITS.MAX_COMMISSION) {
-    return { ok: false, error: `Reseller commission must be between 0% and ${SUBSCRIPTION_LIMITS.MAX_COMMISSION}%.` };
+    return { ok: false, error: `First-sale reseller commission must be between 0% and ${SUBSCRIPTION_LIMITS.MAX_COMMISSION}%.` };
+  }
+
+  const resellerRenewalCommissionPercent = Math.round(
+    Number(config.resellerRenewalCommissionPercent ?? DEFAULT_SUBSCRIPTION_CONFIG.resellerRenewalCommissionPercent),
+  );
+  if (
+    !Number.isFinite(resellerRenewalCommissionPercent) ||
+    resellerRenewalCommissionPercent < 0 ||
+    resellerRenewalCommissionPercent > SUBSCRIPTION_LIMITS.MAX_COMMISSION
+  ) {
+    return { ok: false, error: `Renewal reseller commission must be between 0% and ${SUBSCRIPTION_LIMITS.MAX_COMMISSION}%.` };
   }
 
   const companyUpiId = clampText(config.companyUpiId, SUBSCRIPTION_LIMITS.UPI_ID_MAX);
@@ -414,6 +569,7 @@ export function validateSubscriptionConfig(
       monthlyPrice,
       yearlyDiscountPercent,
       resellerCommissionPercent,
+      resellerRenewalCommissionPercent,
       companyUpiId,
       companyUpiName,
       enforcePaywall: Boolean(config.enforcePaywall),
@@ -431,6 +587,7 @@ export function stripSubscriptionConfigForCompare(
     monthlyPrice: config.monthlyPrice,
     yearlyDiscountPercent: config.yearlyDiscountPercent,
     resellerCommissionPercent: config.resellerCommissionPercent,
+    resellerRenewalCommissionPercent: config.resellerRenewalCommissionPercent,
     companyUpiId: config.companyUpiId,
     companyUpiName: config.companyUpiName,
     enforcePaywall: config.enforcePaywall,
@@ -439,3 +596,292 @@ export function stripSubscriptionConfigForCompare(
     resellerTrainingVideoUrl: config.resellerTrainingVideoUrl,
   };
 }
+
+export type PayoutFilterStatus = 'all' | 'pending' | 'paid';
+
+export interface ResellerPayoutTotals {
+  totalEarned: number;
+  totalPaid: number;
+  balanceLeft: number;
+  firstSaleEarned: number;
+  firstSaleCount: number;
+  renewalEarned: number;
+  renewalCount: number;
+  pendingCount: number;
+  paidCount: number;
+}
+
+export interface ResellerPayoutSummaryRow {
+  resellerUid: string;
+  resellerName: string;
+  referralCode: string;
+  upiId: string;
+  phone: string;
+  city: string;
+  email: string;
+  resellerStatus: ResellerStatus;
+  totalRetailers: number;
+  activePaidRetailers: number;
+  totalEarned: number;
+  totalPaid: number;
+  balanceLeft: number;
+  pendingCount: number;
+  paidCount: number;
+  pendingCommissions: ResellerCommission[];
+}
+
+/**
+ * Deterministic Firestore document ID for a payment's commission entry, preventing
+ * duplicate ledger rows if approval is retried.
+ */
+export function buildCommissionDocId(paymentId: string): string {
+  const safe = String(paymentId || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '');
+  return `comm_${safe || Date.now()}`.slice(0, 128);
+}
+
+/**
+ * Computes exact Paid vs. Left commission totals from a reseller's commission ledger.
+ */
+export function computeResellerPayoutTotals(
+  commissions: ReadonlyArray<
+    Pick<ResellerCommission, 'commissionAmount' | 'commissionType' | 'payoutStatus'>
+  >,
+): ResellerPayoutTotals {
+  let firstSaleEarned = 0;
+  let firstSaleCount = 0;
+  let renewalEarned = 0;
+  let renewalCount = 0;
+  let totalPaid = 0;
+  let paidCount = 0;
+  let pendingCount = 0;
+
+  for (const c of commissions) {
+    const amt = Number.isFinite(c.commissionAmount) && c.commissionAmount > 0 ? c.commissionAmount : 0;
+    if (c.commissionType === 'renewal') {
+      renewalEarned += amt;
+      renewalCount++;
+    } else {
+      firstSaleEarned += amt;
+      firstSaleCount++;
+    }
+    if (c.payoutStatus === 'paid') {
+      totalPaid += amt;
+      paidCount++;
+    } else {
+      pendingCount++;
+    }
+  }
+
+  const roundedFirst = round2(firstSaleEarned);
+  const roundedRenewal = round2(renewalEarned);
+  const totalEarned = round2(roundedFirst + roundedRenewal);
+  const roundedPaid = round2(totalPaid);
+  const balanceLeft = round2(Math.max(0, totalEarned - roundedPaid));
+
+  return {
+    totalEarned,
+    totalPaid: roundedPaid,
+    balanceLeft,
+    firstSaleEarned: roundedFirst,
+    firstSaleCount,
+    renewalEarned: roundedRenewal,
+    renewalCount,
+    pendingCount,
+    paidCount,
+  };
+}
+
+/**
+ * Aggregates one payout summary row per reseller combining profile metadata,
+ * active paid retailers, Total Earned, Total Paid, and Balance Left to Pay.
+ */
+export function buildResellerPayoutSummaries(
+  resellers: ReadonlyArray<UserProfile>,
+  retailers: ReadonlyArray<UserProfile>,
+  commissions: ReadonlyArray<ResellerCommission>,
+  nowMs = Date.now(),
+): ResellerPayoutSummaryRow[] {
+  const byUid = new Map<string, ResellerPayoutSummaryRow>();
+
+  for (const r of resellers) {
+    byUid.set(r.uid, {
+      resellerUid: r.uid,
+      resellerName: r.fullName || r.shopName || r.email || 'Reseller Partner',
+      referralCode: r.referralCode || '',
+      upiId: r.upiId || '',
+      phone: r.phone || '',
+      city: r.city || '',
+      email: r.email || '',
+      resellerStatus: r.resellerStatus === 'suspended' ? 'suspended' : 'active',
+      totalRetailers: 0,
+      activePaidRetailers: 0,
+      totalEarned: 0,
+      totalPaid: 0,
+      balanceLeft: 0,
+      pendingCount: 0,
+      paidCount: 0,
+      pendingCommissions: [],
+    });
+  }
+
+  for (const shop of retailers) {
+    const uid = shop.referredByResellerUid;
+    if (!uid) continue;
+    const row = byUid.get(uid);
+    if (!row) continue;
+    row.totalRetailers++;
+    const isActivePaid =
+      shop.subscriptionStatus === 'active' &&
+      (!shop.subscriptionExpiresAtMs || shop.subscriptionExpiresAtMs > nowMs);
+    if (isActivePaid) {
+      row.activePaidRetailers++;
+    }
+  }
+
+  for (const c of commissions) {
+    if (!c.resellerUid) continue;
+    let row = byUid.get(c.resellerUid);
+    if (!row) {
+      row = {
+        resellerUid: c.resellerUid,
+        resellerName: c.resellerName || 'Reseller Partner',
+        referralCode: c.resellerCode || '',
+        upiId: c.resellerUpiId || '',
+        phone: '',
+        city: '',
+        email: '',
+        resellerStatus: 'active',
+        totalRetailers: 0,
+        activePaidRetailers: 0,
+        totalEarned: 0,
+        totalPaid: 0,
+        balanceLeft: 0,
+        pendingCount: 0,
+        paidCount: 0,
+        pendingCommissions: [],
+      };
+      byUid.set(c.resellerUid, row);
+    }
+    if (!row.referralCode && c.resellerCode) {
+      row.referralCode = c.resellerCode;
+    }
+    if (!row.upiId && c.resellerUpiId) {
+      row.upiId = c.resellerUpiId;
+    }
+    const amt = Number.isFinite(c.commissionAmount) && c.commissionAmount > 0 ? c.commissionAmount : 0;
+    row.totalEarned = round2(row.totalEarned + amt);
+    if (c.payoutStatus === 'paid') {
+      row.totalPaid = round2(row.totalPaid + amt);
+      row.paidCount++;
+    } else {
+      row.pendingCount++;
+      row.pendingCommissions.push(c);
+    }
+  }
+
+  const rows = Array.from(byUid.values()).map((row) => ({
+    ...row,
+    balanceLeft: round2(Math.max(0, row.totalEarned - row.totalPaid)),
+    pendingCommissions: [...row.pendingCommissions].sort((a, b) => b.createdAtMs - a.createdAtMs),
+  }));
+
+  return rows.sort((a, b) => {
+    if (b.balanceLeft !== a.balanceLeft) return b.balanceLeft - a.balanceLeft;
+    if (b.totalEarned !== a.totalEarned) return b.totalEarned - a.totalEarned;
+    return a.resellerName.localeCompare(b.resellerName);
+  });
+}
+
+export function filterCommissionsByPayoutStatus(
+  commissions: ReadonlyArray<ResellerCommission>,
+  filter: PayoutFilterStatus,
+): ResellerCommission[] {
+  if (filter === 'pending') return commissions.filter((c) => c.payoutStatus !== 'paid');
+  if (filter === 'paid') return commissions.filter((c) => c.payoutStatus === 'paid');
+  return [...commissions];
+}
+
+export function filterResellerSummariesByPayoutStatus(
+  summaries: ReadonlyArray<ResellerPayoutSummaryRow>,
+  filter: PayoutFilterStatus,
+): ResellerPayoutSummaryRow[] {
+  if (filter === 'pending') return summaries.filter((s) => s.balanceLeft > 0 || s.pendingCount > 0);
+  if (filter === 'paid') return summaries.filter((s) => s.totalPaid > 0 || s.paidCount > 0);
+  return [...summaries];
+}
+
+function escapeCsvCell(value: unknown): string {
+  const raw = String(value ?? '');
+  // Neutralize spreadsheet formula injection (=, +, -, @, tab, CR)
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  if (/[",\n\r]/.test(safe)) {
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
+  return safe;
+}
+
+/**
+ * Generates an accounting-ready CSV export of reseller commission & UPI payout entries.
+ */
+export function buildResellerPayoutsCsv(
+  commissions: ReadonlyArray<ResellerCommission>,
+  resellerMap?: ReadonlyMap<string, Pick<UserProfile, 'fullName' | 'referralCode' | 'upiId'>>,
+): string {
+  const headers = [
+    'Commission Date',
+    'Commission ID',
+    'Payment ID',
+    'Reseller Name',
+    'Referral Code',
+    'Payout UPI ID',
+    'Retailer Shop',
+    'Plan',
+    'Commission Type',
+    'Rate (%)',
+    'Net Subscription (INR)',
+    'Commission Amount (INR)',
+    'Payout Status',
+    'Paid Date',
+    'Payout UTR',
+    'Payout Note',
+  ];
+
+  const lines = [headers.map(escapeCsvCell).join(',')];
+  for (const c of commissions) {
+    const liveReseller = resellerMap?.get(c.resellerUid);
+    const resellerName = liveReseller?.fullName || c.resellerName || '';
+    const resellerCode = liveReseller?.referralCode || c.resellerCode || '';
+    const upiId = liveReseller?.upiId || c.resellerUpiId || '';
+    const shopName = c.retailerShopName || c.shopName || '';
+    const commTypeLabel = c.commissionType === 'renewal' ? 'Renewal' : 'First Sale';
+    const rate = c.commissionPercentApplied ?? c.commissionPercent;
+    const netAmount = c.netSubscriptionAmount ?? c.retailAmountPaid;
+    const createdIso = c.createdAtMs ? new Date(c.createdAtMs).toISOString() : '';
+    const paidIso = c.paidAtMs ? new Date(c.paidAtMs).toISOString() : '';
+
+    const row = [
+      createdIso,
+      c.id,
+      c.paymentId,
+      resellerName,
+      resellerCode,
+      upiId,
+      shopName,
+      c.planType,
+      commTypeLabel,
+      rate,
+      round2(netAmount).toFixed(2),
+      round2(c.commissionAmount).toFixed(2),
+      c.payoutStatus === 'paid' ? 'Paid' : 'Pending',
+      paidIso,
+      c.payoutUtr || '',
+      c.payoutNote || '',
+    ];
+    lines.push(row.map(escapeCsvCell).join(','));
+  }
+
+  return lines.join('\r\n');
+}
+

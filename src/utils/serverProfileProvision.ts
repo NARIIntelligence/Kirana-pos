@@ -4,7 +4,7 @@ import {
   type UserRole,
 } from '../types/models';
 import { clampText } from './format';
-import { isValidUpiId, normalizeReferralCode } from './subscription';
+import { isValidReferralCode, isValidUpiId, normalizeReferralCode } from './subscription';
 
 export const BOOTSTRAPPED_SUPER_ADMIN_EMAIL = 'houseofnari797@gmail.com';
 
@@ -24,6 +24,7 @@ export interface VerifiedTokenIdentity {
 export interface ServerEnsureProfileBody {
   role?: unknown;
   requestedShopName?: unknown;
+  referralCode?: unknown;
   referredByCode?: unknown;
   resellerInput?: {
     fullName?: unknown;
@@ -36,6 +37,25 @@ export interface ServerEnsureProfileBody {
     contactPerson?: unknown;
     contactPhone?: unknown;
   };
+}
+
+/**
+ * Extracts and normalizes an optional referral code from either `referralCode` or
+ * legacy `referredByCode` request fields.
+ */
+export function extractRawReferralCodeFromBody(body: ServerEnsureProfileBody): string {
+  const candidate =
+    typeof body.referralCode === 'string' && body.referralCode.trim()
+      ? body.referralCode
+      : typeof body.referredByCode === 'string'
+        ? body.referredByCode
+        : '';
+  return candidate.trim();
+}
+
+export function extractNormalizedReferralCode(body: ServerEnsureProfileBody): string {
+  const raw = extractRawReferralCodeFromBody(body);
+  return raw ? normalizeReferralCode(raw) : '';
 }
 
 export function resolveVerifiedTokenEmail(decoded: VerifiedTokenIdentity): string {
@@ -83,6 +103,127 @@ export function resolveServerProvisionRole(
 export interface VerifiedReferralAttribution {
   resellerUid: string;
   code: string;
+  referredAtMs?: number;
+  resellerName?: string;
+}
+
+export interface ActiveResellerCandidate {
+  uid: string;
+  role?: unknown;
+  resellerStatus?: unknown;
+  referralCode?: unknown;
+  fullName?: unknown;
+  shopName?: unknown;
+}
+
+/**
+ * Validates whether a candidate user record is an eligible active reseller for a given retailer.
+ * Blocks non-resellers, suspended resellers, and self-referrals.
+ */
+export function isEligibleActiveReseller(
+  candidate: ActiveResellerCandidate | null | undefined,
+  retailerUid: string,
+  expectedCode?: string,
+): boolean {
+  if (!candidate || !candidate.uid || candidate.uid === retailerUid) return false;
+  if (candidate.role !== 'reseller') return false;
+  if (candidate.resellerStatus === 'suspended') return false;
+  if (expectedCode) {
+    const cleanExpected = normalizeReferralCode(expectedCode);
+    const cleanCandidate = normalizeReferralCode(
+      typeof candidate.referralCode === 'string' ? candidate.referralCode : '',
+    );
+    if (cleanCandidate && cleanExpected && cleanCandidate !== cleanExpected) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Evaluates whether a retailer account is eligible for the one-time post-signup referral link.
+ * Only permitted when role === 'retailer', no existing referral mapping exists, and
+ * the retailer has 0 approved paid subscriptions.
+ */
+export function evaluateOneTimeReferralLinkEligibility(params: {
+  role: unknown;
+  existingReferredByCode?: unknown;
+  existingReferredByResellerUid?: unknown;
+  approvedSubscriptionCount: number;
+  rawReferralCode: unknown;
+}): { ok: true; cleanCode: string } | { ok: false; status: number; error: string } {
+  if (params.role !== 'retailer') {
+    return {
+      ok: false,
+      status: 403,
+      error: 'Only retailer accounts can link a reseller referral code.',
+    };
+  }
+  const hasExistingCode =
+    typeof params.existingReferredByCode === 'string' &&
+    params.existingReferredByCode.trim().length > 0;
+  const hasExistingUid =
+    typeof params.existingReferredByResellerUid === 'string' &&
+    params.existingReferredByResellerUid.trim().length > 0;
+  if (hasExistingCode || hasExistingUid) {
+    return {
+      ok: false,
+      status: 409,
+      error: 'This shop is already linked to a reseller partner and cannot be changed.',
+    };
+  }
+  if (params.approvedSubscriptionCount > 0) {
+    return {
+      ok: false,
+      status: 409,
+      error: 'A referral code can only be linked before your first approved paid subscription.',
+    };
+  }
+  const cleanCode = normalizeReferralCode(
+    typeof params.rawReferralCode === 'string' ? params.rawReferralCode : '',
+  );
+  if (!cleanCode || !isValidReferralCode(cleanCode)) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Enter a valid reseller referral code (e.g., QB-RAHULXYZ).',
+    };
+  }
+  return { ok: true, cleanCode };
+}
+
+/**
+ * Resolves the referral attribution write result for a new retailer sign-up without ever
+ * blocking onboarding if a referral code is empty, malformed, or unmatched.
+ */
+export function resolveNewRetailerReferralOutcome(params: {
+  rawInput: string;
+  matchedReseller: { resellerUid: string; code: string; resellerName?: string } | null;
+  nowMs?: number;
+}): {
+  verifiedReferral: VerifiedReferralAttribution | null;
+  referralWarning?: string;
+} {
+  const trimmed = params.rawInput.trim();
+  if (!trimmed) {
+    return { verifiedReferral: null };
+  }
+  const cleanCode = normalizeReferralCode(trimmed);
+  if (!cleanCode || !isValidReferralCode(cleanCode) || !params.matchedReseller) {
+    return {
+      verifiedReferral: null,
+      referralWarning:
+        'Referral code was not recognized or is inactive. Your retailer account was created normally—you can link a valid partner code once from Profile or Subscription before paying.',
+    };
+  }
+  return {
+    verifiedReferral: {
+      resellerUid: params.matchedReseller.resellerUid,
+      code: normalizeReferralCode(params.matchedReseller.code),
+      referredAtMs: Math.floor(params.nowMs ?? Date.now()),
+      resellerName: params.matchedReseller.resellerName,
+    },
+  };
 }
 
 /**
@@ -95,6 +236,7 @@ export function buildServerNewUserDocument(
   options?: {
     verifiedReferral?: VerifiedReferralAttribution | null;
     reservedReferralCode?: string;
+    nowMs?: number;
   },
 ): { role: UserRole; fields: Record<string, unknown> } {
   const email = resolveVerifiedTokenEmail(decoded);
@@ -206,6 +348,12 @@ export function buildServerNewUserDocument(
     if (cleanUid && cleanCode.length >= 4 && cleanCode.length <= 24) {
       fields.referredByResellerUid = cleanUid;
       fields.referredByCode = cleanCode;
+      fields.referredAtMs =
+        typeof verifiedRef.referredAtMs === 'number' &&
+        Number.isFinite(verifiedRef.referredAtMs) &&
+        verifiedRef.referredAtMs > 0
+          ? Math.floor(verifiedRef.referredAtMs)
+          : Math.floor(options?.nowMs ?? Date.now());
     }
   }
 
